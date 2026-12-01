@@ -51,8 +51,14 @@ const ROLE_TO_TIER: Record<string, AccessTier> = {
   admin: 'admin',
   owner: 'admin',
   producer: 'producer',
+  creative_director: 'producer',
+  cd: 'producer',
   artist: 'artist',
   freelancer: 'artist',
+}
+
+export function accessTierForRole(role: string | null): AccessTier {
+  return role && Object.hasOwn(ROLE_TO_TIER, role) ? ROLE_TO_TIER[role] : 'artist'
 }
 
 /**
@@ -90,7 +96,7 @@ export async function resolveUserContext(
       (accessOverrides || []).map((a: any) => a.project_id)
     )
 
-    const tier: AccessTier = ROLE_TO_TIER[member.role] || 'artist'
+    const tier = accessTierForRole(member.role)
 
     return {
       teamMemberId: member.id,

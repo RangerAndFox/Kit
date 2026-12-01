@@ -17,6 +17,7 @@ import { buildOrchestratorTools } from './tools'
 import { runSpecialist } from './specialist'
 import { KIT_SYSTEM_PROMPT } from './prompts/kit-system'
 import { currentDateLine } from './date-context'
+import { DELIVERY_SPEC_INSTRUCTIONS, deliverySpecFollowup, isDeliverySpecQuestion, needsDeliverySpecFollowup } from './delivery-spec'
 import {
   loadConversation,
   appendUserTurn,
@@ -45,6 +46,8 @@ export interface OrchestratorRequest {
    */
   contextPreamble?: string
   isDirectMessage?: boolean
+  deliverySpecInquiry?: boolean
+  deliveryProjectKnown?: boolean
   /** Host-owned callback: model can offer a private card, never execute it. */
   openCommand?: (request: unknown) => Promise<string>
 }
@@ -63,20 +66,26 @@ export async function runOrchestrator(
   // Pull existing conversation, then record the new user turn
   loadConversation(req.teamId, req.channel, req.userId)
   appendUserTurn(req.teamId, req.channel, req.userId, req.message)
+  const deliverySpecInquiry = req.deliverySpecInquiry ?? isDeliverySpecQuestion(req.message)
+  const deliveryFallback = (): OrchestratorResult => {
+    const reply = deliverySpecFollowup(req.deliveryProjectKnown === true)
+    appendAssistantTurn(req.teamId, req.channel, req.userId, reply, true, true)
+    return { reply, awaitingClarification: true }
+  }
 
   const explain = (command: KitCommandName): OrchestratorResult => {
     const reply = guidanceText(command, req.user?.tier)
     appendAssistantTurn(req.teamId, req.channel, req.userId, reply, false)
     return { reply, awaitingClarification: false, guidance: command }
   }
-  const guidanceOnly = isGuidanceQuestion(req.message)
-  const directGuide = parseGuidanceCommand(req.message)
+  const guidanceOnly = !deliverySpecInquiry && isGuidanceQuestion(req.message)
+  const directGuide = guidanceOnly ? parseGuidanceCommand(req.message) : null
   if (directGuide) return explain(directGuide)
   // A how-to question cannot call a specialist or offer an action card, even
   // if the model ignores its prompt or returns multiple tool calls.
   const tools = guidanceOnly ? [] : buildOrchestratorTools()
-  tools.push(EXPLAIN_KIT_COMMAND_TOOL)
-  if (req.openCommand && !guidanceOnly) tools.push(OPEN_KIT_COMMAND_TOOL)
+  if (!deliverySpecInquiry) tools.push(EXPLAIN_KIT_COMMAND_TOOL)
+  if (req.openCommand && !guidanceOnly && !deliverySpecInquiry) tools.push(OPEN_KIT_COMMAND_TOOL)
 
   // Re-load to include the just-appended user turn
   const fresh = loadConversation(req.teamId, req.channel, req.userId)
@@ -98,7 +107,9 @@ export async function runOrchestrator(
   const system = [
     { type: 'text' as const, text: KIT_SYSTEM_PROMPT, cache_control: { type: 'ephemeral' as const } },
     { type: 'text' as const, text: currentDateLine() },
+    ...(deliverySpecInquiry ? [{ type: 'text' as const, text: DELIVERY_SPEC_INSTRUCTIONS }] : []),
   ]
+  let searchedForDeliveryEvidence = false
   for (let turn = 0; turn < MAX_TURNS; turn++) {
     const response = await anthropic.messages.create({
       model: ORCHESTRATOR_MODEL,
@@ -118,6 +129,7 @@ export async function runOrchestrator(
       messages.push({ role: 'assistant', content: response.content })
 
       const toolResults: any[] = []
+      if (deliverySpecInquiry && toolUseBlocks.some(block => !block.name.startsWith('ask_'))) return deliveryFallback()
       const guidanceBlock = toolUseBlocks.find((block) => block.name === 'explain_kit_command')
       if (guidanceBlock || guidanceOnly) {
         const parsed = guidanceRequestSchema.safeParse(guidanceBlock?.input)
@@ -145,8 +157,9 @@ export async function runOrchestrator(
           channelId: req.channel,
           slackUserId: req.userId,
           workspaceId: req.workspaceId,
-          isDirectMessage: req.isDirectMessage === true,
+          isDirectMessage: !deliverySpecInquiry && req.isDirectMessage === true,
         })
+        if (deliverySpecInquiry) searchedForDeliveryEvidence = true
         toolResults.push({
           type: 'tool_result',
           tool_use_id: block.id,
@@ -160,8 +173,12 @@ export async function runOrchestrator(
 
     const textBlock = (response.content as any[]).find((b) => b.type === 'text')
     const reply = textBlock?.text || "I'm not sure how to answer that."
+    if (deliverySpecInquiry && (
+      !textBlock?.text || response.stop_reason === 'max_tokens' || needsDeliverySpecFollowup(reply) ||
+      (!searchedForDeliveryEvidence && !reply.trim().endsWith('?'))
+    )) return deliveryFallback()
 
-    const awaitingClarification = isAskingClarification(reply)
+    const awaitingClarification = deliverySpecInquiry ? reply.trim().endsWith('?') : isAskingClarification(reply)
 
     appendAssistantTurn(
       req.teamId,
@@ -169,6 +186,7 @@ export async function runOrchestrator(
       req.userId,
       reply,
       awaitingClarification,
+      deliverySpecInquiry,
     )
 
     return { reply, awaitingClarification, ...(guidanceOnly && awaitingClarification ? { guidanceClarification: true } : {}) }
@@ -177,6 +195,7 @@ export async function runOrchestrator(
   // Hitting the turn cap is a failure, not a pending question — marking it
   // awaitingClarification made Kit consume the user's next un-mentioned
   // channel message for 15 minutes.
+  if (deliverySpecInquiry) return deliveryFallback()
   const fallback = "I went around in circles on that one — try rephrasing?"
   appendAssistantTurn(req.teamId, req.channel, req.userId, fallback, false)
   return { reply: fallback, awaitingClarification: false }

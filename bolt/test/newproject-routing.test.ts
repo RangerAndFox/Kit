@@ -13,7 +13,7 @@ import { handleConversationalMessage, handleDmShortcut, registerMessageHandlers 
 beforeEach(() => {
   vi.clearAllMocks()
   sendIntake.mockResolvedValue(undefined)
-  findCheckin.mockResolvedValue({ id: 'open-checkin', status: 'sent' })
+  findCheckin.mockResolvedValue({ id: 'open-checkin', status: 'sent', dm_channel_id: 'D_PRODUCER' })
 })
 
 describe('new-project incident routing regression', () => {

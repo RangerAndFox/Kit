@@ -21,17 +21,7 @@ import { checkinToday, resolveSpentDate, resolveDayPhrase, inferSharedDayFromTex
 import { resolveUserTimezone } from './user-tz'
 import type { Json } from '../../../src/types/supabase'
 import { isReplyOwnershipConflict } from './reply-ownership'
-
-/**
- * Cheap pre-filter: does the message even mention hours? Avoids burning
- * an LLM call on every DM. Matches "4h", "2.5 hrs", "3 hours", "half hour".
- */
-const HOURS_RE =
-  /\b(?:\d+(?:\.\d+)?\s*(?:h|hr|hrs|hour|hours|m|min|mins|minute|minutes)|half\s*(?:an?\s+)?(?:hour|hr)|quarter\s*(?:of\s+an?\s+)?(?:hour|hr))\b/i
-
-export function looksLikeHoursIntent(text: string): boolean {
-  return HOURS_RE.test(text)
-}
+export { looksLikeHoursIntent } from './reply-intent'
 
 interface StaffRow {
   id: string
@@ -101,7 +91,7 @@ export async function handleAdhocHoursEntry(opts: {
   // current Slack timezone, not UTC or a studio-wide timezone.
   const timezone = await resolveUserTimezone({ app, slackUserId })
   const today = checkinToday(new Date(), timezone)
-  let parsed: { entries: any[]; skip: boolean }
+  let parsed: Awaited<ReturnType<typeof parseReplyWithLLM>>
   try {
     parsed = await parseReplyWithLLM({
       replyText: messageText,
@@ -118,7 +108,7 @@ export async function handleAdhocHoursEntry(opts: {
     return true
   }
 
-  if (parsed.skip || parsed.entries.length === 0) {
+  if (parsed.entries.length === 0) {
     // Not actually a time entry; let the orchestrator handle it instead
     // by returning false. The pre-filter regex was a false positive.
     return false
