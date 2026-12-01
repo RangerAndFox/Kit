@@ -18,7 +18,7 @@
 
 import type { App } from '@slack/bolt'
 import { createAdminClient } from '../../../src/lib/supabase/admin'
-import { looksLikeHoursIntent } from './adhoc'
+import { hasCheckinReplyIntent } from './reply-intent'
 import { checkinDateMinusDays } from './date'
 import { extractReplyBurst, type SlackMessageLike } from './recovery'
 import { handleCheckinReply, handleParsedCheckinText, parseConfirmDecision } from './reply'
@@ -71,12 +71,10 @@ export function messagesForRecovery(
   })
 }
 
-const SKIP_RE = /^(?:skip|off|no work|didn't work|pto)[.\s!]*$/i
-
 /** Keep the recovery poll narrower than the live message handler. */
 export function looksLikeRecoverableCheckinReply(text: string): boolean {
-  const trimmed = (text || '').trim()
-  return !!trimmed && (looksLikeHoursIntent(trimmed) || SKIP_RE.test(trimmed))
+  // Positional hours are accepted live, but not inferred from history.
+  return hasCheckinReplyIntent(text, 0)
 }
 
 export function makeReplyRecoveryDeps(app: App): ReplyRecoveryDeps {

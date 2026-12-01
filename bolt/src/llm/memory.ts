@@ -21,6 +21,7 @@ export interface ConversationMessage {
 export interface ConversationState {
   messages: ConversationMessage[]
   awaitingClarification: boolean
+  awaitingDeliverySpec?: boolean
   lastTurnAt: number
   createdAt: number
 }
@@ -149,6 +150,7 @@ export function appendUserTurn(
   const state = getOrCreate(teamId, channel, userId)
   state.messages.push({ role: 'user', content, ts: Date.now() })
   state.awaitingClarification = false
+  state.awaitingDeliverySpec = false
   state.lastTurnAt = Date.now()
   truncate(state)
   persistState(key(teamId, channel, userId), state)
@@ -160,10 +162,12 @@ export function appendAssistantTurn(
   userId: string,
   content: string,
   awaitingClarification: boolean,
+  awaitingDeliverySpec = false,
 ): void {
   const state = getOrCreate(teamId, channel, userId)
   state.messages.push({ role: 'assistant', content, ts: Date.now() })
   state.awaitingClarification = awaitingClarification
+  state.awaitingDeliverySpec = awaitingClarification && awaitingDeliverySpec
   state.lastTurnAt = Date.now()
   truncate(state)
   persistState(key(teamId, channel, userId), state)
@@ -178,6 +182,11 @@ export function hasPendingClarification(
   const state = conversations.get(k)
   if (!state || isExpired(state)) return false
   return state.awaitingClarification
+}
+
+export function hasPendingDeliverySpec(teamId: string, channel: string, userId: string): boolean {
+  const state = conversations.get(key(teamId, channel, userId))
+  return !!state && !isExpired(state) && state.awaitingDeliverySpec === true
 }
 
 /** Test helper — never call from production code. */

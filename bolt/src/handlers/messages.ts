@@ -39,7 +39,9 @@ import { channelHasOpenSpecIntake } from '../../../src/lib/delivery/spec-intake-
 import { maybeParticipate } from '../participation/participant'
 
 import { runOrchestrator } from '../llm/orchestrator'
-import { hasPendingClarification } from '../llm/memory'
+import { appendAssistantTurn, hasPendingClarification, hasPendingDeliverySpec } from '../llm/memory'
+import { deliverySpecFollowup, isDeliverySpecQuestion } from '../llm/delivery-spec'
+import { hasCheckinReplyIntent } from '../checkins/reply-intent'
 import { setThinking, clearThinking } from '../llm/status'
 import { stashIntake } from '../../../src/lib/storyboard/stash'
 import { projectNameFromFilename } from '../../../src/lib/storyboard/parser'
@@ -60,6 +62,7 @@ import {
   findOpenCheckin,
   handleCheckinReply,
   handleParsedCheckinText,
+  parseConfirmDecision,
 } from '../checkins/reply'
 
 /**
@@ -143,9 +146,9 @@ async function handlePersonalChannelCheckinReply(opts: {
   const { app, userId, channelId, messageText, messageTs } = opts
   if (await handleGuidanceFollowup(opts, normalizeDmShortcutText(messageText))) return true
   if (pendingGuidance(opts) || pendingGuidanceClarification(opts)) return false
-  if (isGuidanceQuestion(messageText) || isNewProjectTrigger(normalizeDmShortcutText(messageText)) || isCommandRequest(messageText)) return false
+  if (isDeliverySpecQuestion(messageText) || isGuidanceQuestion(messageText) || isNewProjectTrigger(normalizeDmShortcutText(messageText)) || isCommandRequest(messageText)) return false
   const open = await findOpenCheckin(userId)
-  if (open) {
+  if (open?.dm_channel_id === channelId) {
     const handled = await handleCheckinReply({ app, open, replyText: messageText, replyTs: messageTs })
     if (handled) return true
   }
@@ -460,16 +463,20 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
     }
   }
   const guidanceInput = clarifyingGuide ? `Explain how to ${messageText}` : messageText
-  const guidanceQuestion = isGuidanceQuestion(guidanceInput)
+  const commandRequest = isCommandRequest(messageText)
+  const deliverySpecInquiry = !clarifyingGuide && (isDeliverySpecQuestion(messageText) ||
+    (!commandRequest && !isGuidanceQuestion(guidanceInput) && hasPendingDeliverySpec(teamId, channelId, userId) &&
+      !(channelType === 'im' && (hasCheckinReplyIntent(messageText, 0) || parseConfirmDecision(messageText)))))
+  const guidanceQuestion = !deliverySpecInquiry && isGuidanceQuestion(guidanceInput)
   if (await handleGuidanceFollowup({ app, userId, channelId, teamId, threadTs: replyThreadTs, messageTs }, normalizeDmShortcutText(messageText))) return
 
   // Creation always uses the current private form, including channel/MPIM
   // mentions and old four-field replies. Run BEFORE any hours interception.
-  if (!guidanceQuestion && isNewProjectTrigger(normalizeDmShortcutText(messageText))) {
+  if (!guidanceQuestion && !deliverySpecInquiry && isNewProjectTrigger(normalizeDmShortcutText(messageText))) {
     await sendNewProjectIntake({ client: app.client, userId, channelId, threadTs: replyThreadTs })
     return
   }
-  if (!guidanceQuestion && await handleNaturalCommandShortcut({ app, userId, channelId, teamId, threadTs: replyThreadTs, messageTs }, normalizeDmShortcutText(messageText))) return
+  if (!guidanceQuestion && !deliverySpecInquiry && await handleNaturalCommandShortcut({ app, userId, channelId, teamId, threadTs: replyThreadTs, messageTs }, normalizeDmShortcutText(messageText))) return
 
   // ── Daily-hours check-in interception ─────────────────────
   // If this is a verified DM and the user has an open
@@ -477,9 +484,9 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
   // of the orchestrator. Prevents Kit from "having a conversation"
   // about hours when we already asked a structured question.
   // A channel thread is NOT a DM, even when it has a reply-thread timestamp.
-  if (channelType === 'im' && !guidanceQuestion && !isCommandRequest(messageText)) {
+  if (channelType === 'im' && !guidanceQuestion && !deliverySpecInquiry && !commandRequest) {
     const open = await findOpenCheckin(userId)
-    if (open) {
+    if (open?.dm_channel_id === channelId) {
       const handled = await handleCheckinReply({
         app,
         open,
@@ -499,6 +506,7 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
       app,
       slackUserId: userId,
       replyText: messageText,
+      responseChannelId: channelId,
     })
     if (confirmed) return
   }
@@ -518,7 +526,7 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
 
   // Instruction questions must bypass ALL action handlers, including a
   // pending onboarding flow or notes/hour parsers from an earlier turn.
-  if (!guidanceQuestion) {
+  if (!guidanceQuestion && !deliverySpecInquiry) {
     // ── Fast path 1: Frame.io link ──────────────────────────
     if (messageHasFrameIoLink(messageText)) {
       console.log('[Bolt] Frame.io link detected')
@@ -634,6 +642,7 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
   // ── Path 6: Orchestrator ────────────────────────────────
   await setThinking(app, channelId, replyThreadTs || threadTs, 'thinking…')
 
+  let postingReply = false
   try {
     // Build a context preamble Kit always sees:
     //  - Who's talking (Slack user ID, name, tier when known)
@@ -664,11 +673,14 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
       userId,
       user,
       message: guidanceInput,
+      deliverySpecInquiry,
+      deliveryProjectKnown: Boolean(channelProject),
       contextPreamble: contextLines.join('\n'),
       isDirectMessage: channelType === 'im',
       openCommand: (request) => offerNaturalCommand({ app, userId, teamId, channelId, threadTs: replyThreadTs, messageTs }, request),
     })
 
+    postingReply = true
     if (guidance) {
       const sent = await app.client.chat.postMessage({ channel: channelId, thread_ts: replyThreadTs, text: reply, blocks: guidanceBlocks(guidance, user?.tier) })
       if (sent.ok && guidanceCanStart(guidance, user?.tier)) rememberGuidanceInvitation({ teamId, channelId, userId, threadTs: replyThreadTs || sent.ts }, guidance)
@@ -678,6 +690,14 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
     }
   } catch (err: any) {
     console.error('[Bolt] orchestrator error:', err)
+    if (deliverySpecInquiry) {
+      // If Slack times out on the first post, we don't know whether it landed.
+      if (postingReply) return
+      const followup = deliverySpecFollowup(Boolean(channelProject))
+      appendAssistantTurn(teamId, channelId, userId, followup, true, true)
+      await postReply(followup)
+      return
+    }
     const reason =
       err?.error?.error?.message ||
       err?.error?.message ||
@@ -966,6 +986,7 @@ export async function handleDmShortcut(
 ): Promise<boolean> {
   const shortcutText = normalizeDmShortcutText(context.text)
   if (pendingGuidanceClarification(context)) return false
+  if (isDeliverySpecQuestion(shortcutText)) return false
   if (await handleGuidanceFollowup({ app, ...context }, shortcutText)) return true
   if (isGuidanceQuestion(shortcutText)) return false
   if (!isNewProjectTrigger(shortcutText) && await handleNaturalCommandShortcut({ app, ...context }, shortcutText)) return true

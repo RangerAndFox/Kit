@@ -29,6 +29,7 @@ import {
 import { handleCheckinConfirm, handleCheckinRedo } from './confirm'
 import type { Json } from '../../../src/types/supabase'
 import { isReplyOwnershipConflict } from './reply-ownership'
+import { hasCheckinReplyIntent, isExplicitCheckinSkip } from './reply-intent'
 
 interface OpenCheckin {
   id: string
@@ -263,7 +264,6 @@ export async function parseReplyWithLLM(opts: {
   today?: string
 }): Promise<{
   entries: { projectQuery: string; hours: number; notes?: string; date?: string | null }[]
-  skip: boolean
 }> {
   const { replyText, candidateProjects } = opts
   const today = opts.today || checkinToday()
@@ -282,13 +282,11 @@ Today's date is ${today}.
 
 Output strict JSON with this shape:
 {
-  "skip": boolean,
   "entries": [ { "projectQuery": string, "hours": number, "notes": string | null, "date": string | null } ]
 }
 
 Rules:
-- If the user says "skip", "off today", "didn't work", "no work", etc → skip=true, entries=[].
-- Otherwise extract each (project, hours) pair from the message.
+- Extract each (project, hours) pair the user reports as time worked. Return entries=[] for questions, unrelated messages, and requests to skip.
 - "projectQuery" should be the project name as the user said it (no normalization needed — we'll fuzzy-match it ourselves).
 - "hours" must be a number (parse "4h" → 4, "2.5 hours" → 2.5, "30 min" → 0.5).
 - "notes" is anything they added after the hours (or null).
@@ -337,7 +335,6 @@ Return ONLY the JSON object, no prose, no code fences.`
     throw new Error(`LLM returned non-JSON: ${text.slice(0, 200)}`)
   }
   return {
-    skip: !!parsed.skip,
     entries: Array.isArray(parsed.entries) ? parsed.entries : [],
   }
 }
@@ -469,9 +466,9 @@ export async function handleCheckinReply(opts: {
   replyTimestamps?: string[]
 }): Promise<boolean> {
   const { app, open, replyText, replyTs } = opts
-  const sb = createAdminClient()
-
   if (!open.dm_channel_id) return false
+  if (!hasCheckinReplyIntent(replyText, open.candidate_projects?.length ?? 0)) return false
+  const sb = createAdminClient()
 
   // Claim the row (compare-and-set on the open statuses) so two rapid
   // messages don't both run the parser. Losing the race means another
@@ -496,19 +493,19 @@ export async function handleCheckinReply(opts: {
       .eq('id', open.id)
       .eq('status', 'replied')
 
-  // Skip path
-  const trimmed = replyText.trim().toLowerCase()
-  if (
-    trimmed === 'skip' ||
-    trimmed === 'off' ||
-    trimmed === 'no work' ||
-    trimmed === "didn't work" ||
-    trimmed === 'pto'
-  ) {
-    await sb
+  // Only explicit intent can skip a check-in. The model cannot set this status.
+  if (isExplicitCheckinSkip(replyText)) {
+    const { data: skipped, error: skipError } = await sb
       .from('daily_hours_checkins')
-      .update({ status: 'skipped' })
+      .update({ status: 'skipped', updated_at: new Date().toISOString() })
       .eq('id', open.id)
+      .eq('status', 'replied')
+      .select('id')
+    if (skipError) {
+      await reopen()
+      throw new Error(`check-in skip failed: ${skipError.message}`)
+    }
+    if (!skipped?.length) return true
     await app.client.chat.postMessage({
       channel: open.dm_channel_id,
       text: ':+1: Marked as skipped. Talk tomorrow.',
@@ -516,7 +513,7 @@ export async function handleCheckinReply(opts: {
     return true
   }
 
-  let parsed: { entries: any[]; skip: boolean }
+  let parsed: Awaited<ReturnType<typeof parseReplyWithLLM>>
   try {
     parsed = await parseReplyWithLLM({
       replyText,
@@ -530,15 +527,6 @@ export async function handleCheckinReply(opts: {
       channel: open.dm_channel_id,
       text:
         ":thinking_face: I couldn't parse that. Try a format like: _'Tuesday the 8th: 4h on Rayfin, 2h on IQ Sizzle'_ — or reply `skip`.",
-    })
-    return true
-  }
-
-  if (parsed.skip) {
-    await sb.from('daily_hours_checkins').update({ status: 'skipped' }).eq('id', open.id)
-    await app.client.chat.postMessage({
-      channel: open.dm_channel_id,
-      text: ':+1: Marked as skipped.',
     })
     return true
   }

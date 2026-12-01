@@ -9,6 +9,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  accessTierForRole,
   checkGateway,
   filterResultData,
   failsafeArtistContext,
@@ -16,6 +17,19 @@ import {
 } from './access-control'
 
 const wsId = '00000000-0000-0000-0000-000000000000'
+
+it('maps creative director roles to producer, with existing admin and financial boundaries', () => {
+  for (const role of ['creative_director', 'cd']) {
+    const cd = { ...producer(['a-different-project']), tier: accessTierForRole(role) }
+    assert.equal(cd.tier, 'producer')
+    assert.equal(checkGateway(cd, 'studio_knowledge', 'lookup_project').allowed, true)
+    assert.equal(checkGateway(cd, 'studio_knowledge', 'reembed_all').allowed, false)
+    assert.equal(checkGateway(cd, 'harvest', 'get_budget', 'a-project').allowed, false)
+  }
+  assert.equal(accessTierForRole('freelancer'), 'artist')
+  assert.equal(accessTierForRole('unknown_role'), 'artist')
+  assert.equal(accessTierForRole('constructor'), 'artist')
+})
 
 function admin(): UserContext {
   return {

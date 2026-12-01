@@ -16,7 +16,7 @@ vi.mock('../src/llm/specialist', () => ({
 }))
 
 import { runOrchestrator } from '../src/llm/orchestrator'
-import { resetMemoryForTest } from '../src/llm/memory'
+import { hasPendingDeliverySpec, resetMemoryForTest } from '../src/llm/memory'
 import { ORCHESTRATOR_MODEL, SPECIALIST_MODEL } from '../src/llm/client'
 import * as dateContext from '../src/llm/date-context'
 
@@ -36,6 +36,39 @@ beforeEach(() => {
 })
 
 describe('runOrchestrator', () => {
+  const deliveryRequest = { teamId: 'T1', channel: 'C1', userId: 'U1', user: fakeUser,
+    message: 'can you figure out on hbcu how they asked us to deliver, with or without the x frame' }
+
+  it('searches for delivery evidence without exposing command execution and preserves the source', async () => {
+    const openCommand = vi.fn()
+    const verified = 'No X frame. Slack source: <https://example.test/project-thread|delivery confirmation>.'
+    createMock.mockResolvedValueOnce({ stop_reason: 'tool_use', content: [
+      { type: 'tool_use', id: 'read', name: 'ask_slack', input: { query: 'client delivery instructions' } },
+    ] }).mockResolvedValueOnce({ stop_reason: 'end_turn', content: [{ type: 'text', text: verified }] })
+    runSpecialistMock.mockResolvedValue(verified)
+    const result = await runOrchestrator({ ...deliveryRequest, isDirectMessage: true, openCommand })
+    expect(result.reply).toBe(verified)
+    expect(createMock.mock.calls[0][0].tools.map((tool: { name: string }) => tool.name)).not.toContain('open_kit_command')
+    expect(openCommand).not.toHaveBeenCalled()
+    expect(runSpecialistMock.mock.calls.flat()).toContainEqual(expect.objectContaining({ isDirectMessage: false }))
+    expect(hasPendingDeliverySpec('T1', 'C1', 'U1')).toBe(false)
+  })
+
+  it.each([
+    [true, 'I wasn’t able to verify it.', 'Can you share the client’s delivery instructions?'],
+    [false, '', 'Which project is this for?'],
+    [true, 'The X frame is required.', 'Can you share the client’s delivery instructions?'],
+    [true, 'Which edit? Can you share the client notes?', 'Can you share the client’s delivery instructions?'],
+    [true, 'Can you share the broadcaster’s spec?', 'Can you share the broadcaster’s spec?'],
+  ])('asks exactly one focused question when evidence is insufficient (known project: %s)', async (known, answer, question) => {
+    createMock.mockResolvedValueOnce({ stop_reason: 'end_turn', content: [{ type: 'text', text: answer }] })
+    const result = await runOrchestrator({ ...deliveryRequest, deliveryProjectKnown: known })
+    expect(result.reply).toContain(question)
+    expect(result.reply.match(/\?/g)).toHaveLength(1)
+    expect(result.awaitingClarification).toBe(true)
+    expect(hasPendingDeliverySpec('T1', 'C1', 'U1')).toBe(true)
+    expect(hasPendingDeliverySpec('T1', 'C1', 'other-user')).toBe(false)
+  })
   it('uses Opus 5.5 without changing the specialist model', () => {
     expect(ORCHESTRATOR_MODEL).toBe('claude-opus-5-5')
     expect(SPECIALIST_MODEL).toBe('claude-haiku-4-5-20251001')
