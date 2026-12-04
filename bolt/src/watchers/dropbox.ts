@@ -137,6 +137,11 @@ export function isDropboxConflictArtifact(filename: string): boolean {
   return /\([^)]*conflicted copy[^)]*\)/i.test(base)
 }
 
+/** A transient export sidecar, not a completed .m4v or .mp4 deliverable. */
+export function isTemporaryRenderArtifact(filename: string): boolean {
+  return /\.m4v\.md0$/i.test(filename)
+}
+
 
 // ─── Signature verification ─────────────────────────────────
 
@@ -259,7 +264,7 @@ export function classifyDropboxEntry(entry: DropEntry): DropboxInboxEvent | null
   const match = entry.path_display.match(PATH_RE)
   if (!match) return null
   const [, year, projectSafeName, subfolder, filename] = match
-  if (isDeniedDeliveryFile(filename) || isDropboxConflictArtifact(filename)) return null
+  if (isDeniedDeliveryFile(filename) || isDropboxConflictArtifact(filename) || isTemporaryRenderArtifact(filename)) return null
   return {
     event_key: stableDropboxEventKey('frameio_delivery', entry),
     event_type: 'frameio_delivery',
@@ -970,6 +975,7 @@ async function handOffChangedSource(current: { id: string; rev: string; size: nu
 export async function handleNewDelivery(app: App, d: Delivery, event: ClaimedDropboxEvent): Promise<boolean | void> {
   // Defend the worker as well as intake: an artifact queued by an older
   // deployment must not be uploaded after this filter ships.
+  if (isTemporaryRenderArtifact(d.name)) return
   if (isDropboxConflictArtifact(d.name)) {
     console.log(`[dropbox-watcher] skipping Dropbox conflicted copy: ${d.name}`)
     return

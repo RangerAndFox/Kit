@@ -45,4 +45,16 @@ describe('durable Dropbox event classification', () => {
       path_display: "/production/2026/2637_Fabric/09_Outgoing/01_Client Progress/cut (Ranger & Fox's conflicted copy 2026-09-01).mp4",
     })).toBeNull()
   })
+
+  it.each(['01_Client Progress', '02_Delivery'])('ignores transient export sidecars in %s while routing real MP4s', folder => {
+    const base = { tag: 'file', path_lower: '', name: '', id: 'id:x', rev: '1' }
+    const path = `/production/2026/2646_Microsoft/09_Outgoing/${folder}/Cutdowns`
+    for (const sidecar of ['Foundry_Web_MP4.81870.20793986.m4v.md0', 'Cutdown.M4V.MD0']) {
+      expect(classifyDropboxEntry({ ...base, path_display: `${path}/${sidecar}` })).toBeNull()
+    }
+    expect(classifyDropboxEntry({ ...base, path_display: `${path}/Foundry_Social_CC.mp4` })?.event_type)
+      .toBe('frameio_delivery')
+    expect(classifyDropboxEntry({ ...base, path_display: `${path}/review.m4v.md0/actual-delivery.mp4` })?.event_type)
+      .toBe('frameio_delivery')
+  })
 })
