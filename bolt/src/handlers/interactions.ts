@@ -54,6 +54,7 @@ import {
   buildWorkbackRegenerateModal,
 } from '../../../src/lib/project-control/workback-approval'
 import { buildUpdateProjectCard } from './updateproject-card'
+import { canUseCommand, commandActor } from './command-access'
 import {
   getOrCreateCreationRequest,
   loadCreationRequest,
@@ -691,8 +692,22 @@ export function registerInteractionHandlers(app: App) {
     // kit_onboard_confirm's `body.message?.thread_ts`.
     channelId = channelId || (body as any)?.channel?.id || (body as any)?.container?.channel_id || ''
     threadTs = threadTs || (body as any)?.message?.thread_ts || undefined
-    if (!projectId) return
-    const workspaceId = await resolveWorkspaceId(body?.team?.id || '')
+    const actorId = body?.user?.id
+    if (!projectId || !actorId || !body?.trigger_id) return
+    let workspaceId: string
+    try {
+      const { user } = await commandActor(client, actorId, body?.team?.id || '')
+      if (!canUseCommand(user.tier, 'update')) throw new Error('Update not permitted')
+      workspaceId = user.workspaceId
+    } catch {
+      const sourceChannel = body?.channel?.id || body?.container?.channel_id
+      if (sourceChannel) {
+        await client.chat.postEphemeral({
+          channel: sourceChannel, user: actorId, text: 'Only producers and admins can update projects.',
+        })
+      }
+      return
+    }
     if (projectId.startsWith(LIVE_SLACK_PROJECT_PREFIX)) {
       const liveChannelId = projectId.slice(LIVE_SLACK_PROJECT_PREFIX.length)
       try {
@@ -2809,12 +2824,13 @@ function buildUpdatePreview(
  */
 export async function buildUpdateProjectCardForContext(opts: {
   teamId: string
+  workspaceId?: string
   channelId: string
   threadTs?: string
   client: any
 }): Promise<any> {
-  const workspaceId = await resolveWorkspaceId(opts.teamId)
-  const inferred = await findProjectByChannel(workspaceId, opts.channelId)
+  const workspaceId = opts.workspaceId ?? await resolveWorkspaceId(opts.teamId)
+  const inferred = opts.channelId.startsWith('D') ? null : await findProjectByChannel(workspaceId, opts.channelId)
   if (inferred) {
     return buildUpdateProjectCard({ channelId: opts.channelId, threadTs: opts.threadTs, inferred, candidates: [] })
   }
