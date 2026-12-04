@@ -47,8 +47,6 @@ import { stashIntake } from '../../../src/lib/storyboard/stash'
 import { projectNameFromFilename } from '../../../src/lib/storyboard/parser'
 import { isNewProjectTrigger, sendNewProjectIntake } from './newproject-intake'
 export { isNewProjectTrigger } from './newproject-intake'
-import { isUpdateProjectTrigger } from './updateproject-card'
-import { buildUpdateProjectCardForContext } from './interactions'
 import { buildArchiveCardForContext } from '../archive/handlers'
 import { dashboardBaseUrl } from './dashboard-card'
 import { isArchiveTrigger } from '../../../src/lib/archive/types'
@@ -680,6 +678,7 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
       openCommand: (request) => offerNaturalCommand({ app, userId, teamId, channelId, threadTs: replyThreadTs, messageTs }, request),
     })
 
+    if (!reply) return // The command surface (e.g. the update picker) already replied.
     postingReply = true
     if (guidance) {
       const sent = await app.client.chat.postMessage({ channel: channelId, thread_ts: replyThreadTs, text: reply, blocks: guidanceBlocks(guidance, user?.tier) })
@@ -845,7 +844,7 @@ export function normalizeDmShortcutText(text: string): string {
 }
 
 type DmShortcut = {
-  id: 'dashboard' | 'storyboard' | 'new-project' | 'update-project' | 'archive-project' | 'delete-project'
+  id: 'dashboard' | 'storyboard' | 'new-project' | 'archive-project' | 'delete-project'
   matches: (text: string) => boolean
   run: (app: App, context: DmShortcutContext) => Promise<void>
 }
@@ -922,19 +921,6 @@ export const DM_SHORTCUT_REGISTRY: readonly DmShortcut[] = [
     matches: isNewProjectTrigger,
     run: async (app, context) => {
       await sendNewProjectIntake({ client: app.client, userId: context.userId, channelId: context.channelId, threadTs: context.threadTs })
-    },
-  },
-  {
-    id: 'update-project',
-    matches: isUpdateProjectTrigger,
-    run: async (app, context) => {
-      const card = await buildUpdateProjectCardForContext({
-        teamId: context.teamId,
-        channelId: context.channelId,
-        threadTs: context.threadTs,
-        client: app.client,
-      })
-      await app.client.chat.postMessage(card)
     },
   },
   {

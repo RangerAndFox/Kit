@@ -89,7 +89,7 @@ export function buildUpdateProjectCard(opts: {
     ...(threadTs ? { thread_ts: threadTs } : {}),
     text: 'Which project do you want to update?',
     blocks: [
-      { type: 'section', text: { type: 'mrkdwn', text: ':pencil2: *Update project.* Pick the project to edit — you\'ll preview every change before it ripples.' } },
+      { type: 'section', text: { type: 'mrkdwn', text: '*Which project do you want to update?*' } },
       {
         type: 'actions',
         elements: [
