@@ -8,7 +8,7 @@ export const KIT_COMMANDS = {
   refresh: { tier: 'producer', description: 'Refresh saved Google Sheet data into this project’s generated Slack tabs. Optional exact project number/code; without arguments uses the SOURCE channel. Queues a retry-safe refresh and DMs actual completion; does not edit source data or Notes & Feedback.' },
   dashboard: { tier: 'admin', description: 'Open Kit health/usage dashboard. No arguments.' },
   newproject: { tier: 'producer', description: 'Create a full project using the private form. No arguments; never collect budgets in chat.' },
-  update: { tier: 'producer', description: 'Edit project details; opens a picker and preview form. Optional project name/code is a hint, not automatic selection.' },
+  update: { tier: 'producer', description: 'Open the private project picker to edit project details. The user selects a project and reviews the changes before applying them.' },
   archive: { tier: 'producer', description: 'Archive/portfolio workflow including website, social, Vimeo, Behance drafts. Opens a picker, never publishes immediately.' },
   delete: { tier: 'admin', description: 'Delete a project everywhere. Arguments: project. Opens inventory and typed-confirmation workflow; never deletes immediately.' },
   onboard: { tier: 'producer', description: 'Add a freelancer/artist to project services. Opens editable onboarding form.' },
