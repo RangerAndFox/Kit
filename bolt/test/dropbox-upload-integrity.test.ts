@@ -137,6 +137,15 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.unstubAllEnvs() })
 
 describe('upload pipeline integrity boundary', () => {
+  it('skips previously queued temporary export sidecars before any approval or provider work', async () => {
+    const name = 'Foundry_Web_MP4.81870.20793986.M4V.MD0'
+    await handleNewDelivery(app, { ...delivery, name, path: delivery.path.replace(delivery.name, name) }, event)
+
+    expect(mocks.from).not.toHaveBeenCalled()
+    expect(mocks.fetch).not.toHaveBeenCalled()
+    expect(mocks.createApproval).not.toHaveBeenCalled()
+  })
+
   it('requires human review before creating folders, renaming, uploading or announcing', async () => {
     prior = null; vi.stubEnv('FRAMEIO_UPLOAD_APPROVALS_ENABLED','true')
     await handleNewDelivery(app,{...delivery},{...event})
