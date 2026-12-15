@@ -14,7 +14,7 @@ test('folder snapshot: one winner, exact revision membership, atomic queue/cance
       create table workspaces(id uuid primary key);create table projects(id uuid primary key,workspace_id uuid,status text,unique(workspace_id,id));
       create table dropbox_event_inbox(event_key text unique,event_type text,payload jsonb,source_cursor text);
       insert into workspaces values('${ws}');insert into projects values('${project}','${ws}','active');`)
-    for(const file of ['20261010143816_frame_upload_approvals.sql','20261010153609_frame_upload_collision_owner.sql','20261026181526_frame_upload_review_reconciliation.sql','20261026184307_frame_upload_review_aliases.sql','20261117153133_folder_upload_reviews.sql','20261215163254_frame_upload_folder_batch_names.sql']) {
+    for(const file of ['20261010143816_frame_upload_approvals.sql','20261010153609_frame_upload_collision_owner.sql','20261026181526_frame_upload_review_reconciliation.sql','20261026184307_frame_upload_review_aliases.sql','20261117153133_folder_upload_reviews.sql','20261215164103_frame_upload_folder_batch_names.sql']) {
       await db.exec(await readFile(new URL(`../supabase/migrations/${file}`,import.meta.url),'utf8'))
     }
     await db.exec('set role service_role')
