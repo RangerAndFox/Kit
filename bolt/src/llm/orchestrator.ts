@@ -147,7 +147,7 @@ export async function runOrchestrator(
         if (parsed.success && req.openCommand) {
           try { reply = await req.openCommand(parsed.data) } catch { /* safe response, no retry */ }
         }
-        appendAssistantTurn(req.teamId, req.channel, req.userId, reply, false)
+        if (reply) appendAssistantTurn(req.teamId, req.channel, req.userId, reply, false)
         return { reply, awaitingClarification: false }
       }
       for (const block of toolUseBlocks) {

@@ -1,12 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { App } from '@slack/bolt'
 import type { WebClient } from '@slack/web-api'
-const { resolveUser, db, save, read, claim, finish, dispatch } = vi.hoisted(() => ({ resolveUser: vi.fn(), db: vi.fn(), save: vi.fn(), read: vi.fn(), claim: vi.fn(), finish: vi.fn(), dispatch: vi.fn() }))
+const { resolveUser, db, save, read, claim, finish, dispatch, picker } = vi.hoisted(() => ({ resolveUser: vi.fn(), db: vi.fn(), save: vi.fn(), read: vi.fn(), claim: vi.fn(), finish: vi.fn(), dispatch: vi.fn(), picker: vi.fn() }))
 vi.mock('../../src/lib/inngest/access-control', () => ({ resolveUserContext: resolveUser }))
 vi.mock('../../src/lib/supabase/admin', () => ({ createAdminClient: db }))
 vi.mock('../src/handlers/command-store', () => ({ saveCommandRequest: save, readCommandRequest: read, claimCommandRequest: claim, finishCommandRequest: finish }))
 vi.mock('../src/handlers/command-dispatch', () => ({ dispatchKitCommand: dispatch }))
-import { offerNaturalCommand, registerNaturalCommandHandlers, executeNaturalCommand, canUseCommand, commandActor, handleGuidanceFollowup } from '../src/handlers/natural-commands'
+vi.mock('../src/handlers/interactions', () => ({ buildUpdateProjectCardForContext: picker }))
+import { offerNaturalCommand, registerNaturalCommandHandlers, executeNaturalCommand, canUseCommand, commandActor, handleGuidanceFollowup, handleNaturalCommandShortcut } from '../src/handlers/natural-commands'
+import { buildUpdateProjectCard } from '../src/handlers/updateproject-card'
 import { rememberGuidanceInvitation, pendingGuidance } from '../src/handlers/guidance-followup'
 import { resetMemoryForTest } from '../src/llm/memory'
 import { KIT_COMMANDS } from '../src/handlers/command-catalog'
@@ -37,6 +39,9 @@ beforeEach(() => {
   claim.mockResolvedValue(true)
   finish.mockResolvedValue(undefined)
   dispatch.mockResolvedValue(undefined)
+  picker.mockImplementation(async ({ channelId, threadTs }) => buildUpdateProjectCard({
+    channelId, threadTs, candidates: [{ id: 'project2647', label: '2647 — Agent Sizzle' }],
+  }))
 })
 const context = () => ({ app, userId: 'U1', teamId: 'T1', channelId: 'C_SHARED', threadTs: '1.0', messageTs: '2.0' })
 async function click(action = 'kit_command_continue', changes: Record<string, unknown> = {}) {
@@ -101,6 +106,37 @@ describe('private natural command confirmations', () => {
     expect(client.chat.postMessage.mock.calls[0][0].channel).toBe('D_ACTOR')
     expect(client.chat.postMessage.mock.calls[0][0].thread_ts).toBeUndefined()
     expect(dispatch).not.toHaveBeenCalled()
+  })
+  it.each(['update project', 'Can you edit the project?', '/update project'])(
+    'takes "%s" straight to one picker in the existing Kit DM thread', async text => {
+      resolveUser.mockResolvedValue({ workspaceId: 'w1', tier: 'producer' })
+      expect(await handleNaturalCommandShortcut({ ...context(), channelId: 'D_ACTOR' }, text)).toBe(true)
+      expect(picker).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ workspaceId: 'w1', channelId: 'D_ACTOR', threadTs: '1.0' }))
+      expect(client.chat.postMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        channel: 'D_ACTOR', thread_ts: '1.0', text: 'Which project do you want to update?',
+      }))
+      const blocks = JSON.stringify(client.chat.postMessage.mock.calls[0][0].blocks)
+      expect(blocks).toContain('kit_pick_update_project')
+      expect(blocks).not.toMatch(/kit_command_continue|Review: update/)
+      expect(dispatch).not.toHaveBeenCalled()
+    },
+  )
+  it('keeps a shared-channel update picker private and does not preselect the hint', async () => {
+    expect(await handleNaturalCommandShortcut(context(), 'update project 2647')).toBe(true)
+    expect(picker).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ channelId: 'D_ACTOR', threadTs: undefined }))
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ command: 'update', args: '' }))
+    expect(client.chat.postMessage).toHaveBeenCalledOnce()
+    expect(client.chat.postEphemeral).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ channel: 'C_SHARED', text: 'I sent the project picker to your Kit DM.' }))
+    expect(dispatch).not.toHaveBeenCalled()
+  })
+  it('does not show the update picker to an artist or repeat it on redelivery', async () => {
+    const privateContext = { ...context(), channelId: 'D_ACTOR' }
+    resolveUser.mockResolvedValueOnce({ workspaceId: 'w1', tier: 'artist' })
+    expect(await offerNaturalCommand(privateContext, { command: 'update', args: '' })).toContain('restricted')
+    save.mockResolvedValueOnce(null)
+    expect(await offerNaturalCommand(privateContext, { command: 'update', args: '' })).toBe('')
+    expect(picker).not.toHaveBeenCalled()
+    expect(client.chat.postMessage).not.toHaveBeenCalled()
   })
   it('keeps input private and stores only server-side arguments, not in button values', async () => {
     const summary = await offerNaturalCommand(context(), { command: 'note', args: '9999 | Budget $99,000; client@example.com' })
