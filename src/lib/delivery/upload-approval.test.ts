@@ -57,3 +57,12 @@ test('a collision resolution by the same approver can journal a second rename, b
   assert.equal(buildUploadRenameIntent(recorded,after).target_path,'/project/r&f_client_project_02.mov')
   assert.throws(()=>buildUploadRenameIntent(recorded,{...after,content_hash:'b'.repeat(64)}))
 })
+
+test('rename intent accepts a free-form name only after a folder batch decision', () => {
+  const row = { source_file_id:'id:f',source_rev:'abcdef12345',source_size:12,source_path:'/project/video.mov',
+    approved_by:'UPRODUCER',approval_version:1,approved_name:'Client Hero Final.mov',source_payload:{} } as UploadApproval
+  const before={id:'id:f',rev:row.source_rev,size:12,path_display:row.source_path,content_hash:'a'.repeat(64)}
+  assert.throws(()=>buildUploadRenameIntent(row,before))
+  assert.equal(buildUploadRenameIntent({...row,folder_batch_name:true},before).target_path,'/project/client hero final.mov')
+  assert.throws(()=>buildUploadRenameIntent({...row,folder_batch_name:true,approved_name:'../unsafe.mov'},before))
+})

@@ -3,15 +3,31 @@ import type { ModalView } from '@slack/types'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { createAdminClient } from '../../../src/lib/supabase/admin'
 import { assertUploadReviewer } from '../../../src/lib/delivery/upload-approval-store'
-import { folderNames, folderSuggestedBase, folderUploadsEnabled, uploadDate, type FolderContext } from '../../../src/lib/delivery/upload-folder'
+import { batchFolderNames, emptyBatchRename, folderUploadsEnabled, MAX_BATCH_RENAME_FIELD, previewBatchRename, type BatchRename, type FolderContext } from '../../../src/lib/delivery/upload-folder'
 import { folderRpc, prepareUploadFolder } from '../../../src/lib/delivery/upload-folder-store'
 import { verifyApprovalSource } from './dropbox'
 import { folderNamePreview } from './upload-folder-card'
 import { syncUploadFolderNotices } from './upload-folder-notices'
 import { uploadReviewDiagnostic } from './upload-review-diagnostics'
 
-type Input = { id: string; generation: number; base?: string; date?: string; cancel?: boolean }
+type Input = { id: string; generation: number; form?: 'batch'; edits?: BatchRename; cancel?: boolean }
 const simpleView = (title: string, text: string): ModalView => ({ type: 'modal', title: { type: 'plain_text', text: title }, close: { type: 'plain_text', text: 'Close' }, blocks: [{ type: 'section', text: { type: 'plain_text', text } }] })
+const fields = [
+  ['prefix', 'Prefix', 'e.g. R&F_Microsoft_'],
+  ['suffix', 'Suffix', 'e.g. _Final'],
+  ['find', 'Replace', 'Exact text to find'],
+  ['replacement', 'With', 'Leave blank to remove it'],
+] as const
+const fieldBlock = (key: keyof BatchRename) => `folder_rename_${key}`
+type RenameState = Record<string, Record<string, { value?: string | null }>>
+function renameEdits(values: RenameState, changed?: { block_id: string; value?: string | null }): BatchRename {
+  const edits = emptyBatchRename()
+  for (const [key] of fields) {
+    const block = fieldBlock(key)
+    edits[key] = (changed?.block_id === block ? changed.value : values[block]?.kit_frame_folder_edit?.value) ?? ''
+  }
+  return edits
+}
 
 async function authorized(input: Input, team: string, user: string): Promise<FolderContext> {
   if (!folderUploadsEnabled()) throw new Error('Folder review is unavailable.')
@@ -26,25 +42,43 @@ async function authorized(input: Input, team: string, user: string): Promise<Fol
   }
   return context
 }
-export function folderReviewModal(context: FolderContext, base: string, date: string): ModalView {
+export function folderReviewModal(context: FolderContext, edits = emptyBatchRename()): ModalView {
+  const preview = previewBatchRename(context, edits)
   return {
-    type: 'modal', callback_id: 'kit_frame_folder_preview', private_metadata: JSON.stringify({ id: context.folder.id, generation: context.folder.generation, date }),
+    type: 'modal', callback_id: 'kit_frame_folder_preview', private_metadata: JSON.stringify({ id: context.folder.id, generation: context.folder.generation, form: 'batch' }),
     title: { type: 'plain_text', text: 'Upload folder to Frame' }, submit: { type: 'plain_text', text: 'Continue' }, close: { type: 'plain_text', text: 'Cancel' },
     blocks: [
-      { type: 'section', text: { type: 'plain_text', text: `${context.files.filter(f => f.state === 'awaiting').length} files · same Dropbox folder structure in Frame` } },
-      { type: 'input', block_id: 'folder_name', label: { type: 'plain_text', text: 'Client-facing name' }, element: { type: 'plain_text_input', action_id: 'value', initial_value: base, max_length: 180 }, hint: { type: 'plain_text', text: 'Edit this prefix. Kit adds the date, file format for Delivery, and each original extension.' } },
+      { type: 'section', text: { type: 'plain_text', text: 'Batch rename these files, or leave everything blank to keep their names. File extensions stay the same.' } },
+      ...fields.map(([key, label, placeholder]) => ({
+        type: 'input' as const, block_id: fieldBlock(key), optional: true, dispatch_action: true,
+        label: { type: 'plain_text' as const, text: label },
+        element: { type: 'plain_text_input' as const, action_id: 'kit_frame_folder_edit', max_length: MAX_BATCH_RENAME_FIELD,
+          placeholder: { type: 'plain_text' as const, text: placeholder },
+          dispatch_action_config: { trigger_actions_on: ['on_character_entered' as const] },
+          ...(edits[key] && edits[key].length <= MAX_BATCH_RENAME_FIELD ? { initial_value: edits[key] } : {}) },
+      })),
+      { type: 'section', text: { type: 'plain_text', text: `Filename preview · ${preview.rows.length} files · 🟢 changed` } },
+      ...folderNamePreview(preview),
     ],
   }
 }
 function confirmation(context: FolderContext, input: Input): ModalView {
   const view = simpleView(input.cancel ? 'Cancel folder upload' : 'Confirm folder upload', input.cancel
     ? `Cancel the ${context.files.filter(f => f.state === 'awaiting').length} pending files? Dropbox and Frame stay unchanged. Already-uploaded files are retained.`
-    : `${folderNamePreview(context, input.base || '', input.date || '')}\n\nTo Frame: ${context.folder.folder_path.replace('/09_outgoing/', '/03_Outgoing/')}\n\nConfirm only when these files have finished rendering. Matching Frame filenames will ask you to Replace, Keep both, or Skip.`)
+    : `To Frame: ${context.folder.folder_path.replace('/09_outgoing/', '/03_Outgoing/')}\n\nConfirm only when these files have finished rendering. Matching Frame filenames will ask you to Replace, Keep both, or Skip.`)
+  const preview = input.cancel ? [] : folderNamePreview(previewBatchRename(context, requireEdits(input)))
   return { ...view, callback_id: 'kit_frame_folder_confirm', private_metadata: JSON.stringify(input), submit: { type: 'plain_text', text: input.cancel ? 'CANCEL UPLOAD' : 'Confirm upload' },
-    blocks: [...view.blocks, ...(!input.cancel ? [{ type: 'actions' as const, elements: [{ type: 'button' as const, action_id: 'kit_frame_folder_back', text: { type: 'plain_text' as const, text: 'Go back' } }] }] : [])] }
+    blocks: [...view.blocks, ...preview, ...(!input.cancel ? [{ type: 'actions' as const, elements: [{ type: 'button' as const, action_id: 'kit_frame_folder_back', text: { type: 'plain_text' as const, text: 'Go back' } }] }] : [])] }
+}
+function requireEdits(input: Input): BatchRename {
+  if (!input.edits || fields.some(([key]) => typeof input.edits?.[key] !== 'string')) {
+    throw new Error('The naming form changed. Reopen the latest folder card; nothing new was approved.')
+  }
+  return input.edits
 }
 
 export function registerUploadFolderHandlers(app: App): void {
+  const previewPending = new Map<string, symbol>()
   app.action(/kit_frame_folder_(review|cancel)/, async ({ ack, body, action, client }) => {
     await ack()
     let viewId: string | undefined
@@ -57,9 +91,7 @@ export function registerUploadFolderHandlers(app: App): void {
       if ('action_id' in action && action.action_id === 'kit_frame_folder_cancel') {
         await client.views.update({ view_id: viewId, view: confirmation(context, { ...input, cancel: true }) })
       } else {
-        const { data: project, error } = await createAdminClient().from('projects').select('client,name').eq('id', context.folder.project_id).eq('workspace_id', context.folder.workspace_id).single()
-        if (error || !project) throw new Error('Project name unavailable.')
-        await client.views.update({ view_id: viewId, view: folderReviewModal(context, folderSuggestedBase(project.client, project.name, context.folder.folder_path), uploadDate()) })
+        await client.views.update({ view_id: viewId, view: folderReviewModal(context) })
       }
     } catch (error) {
       uploadReviewDiagnostic('folder_form_failed', { actor: body.user.id, error })
@@ -68,13 +100,40 @@ export function registerUploadFolderHandlers(app: App): void {
       else await client.chat.postMessage({ channel: body.user.id, text: `Folder upload: ${text}` })
     }
   })
+  app.action('kit_frame_folder_edit', async ({ ack, action, body, client }) => {
+    await ack()
+    if (!('view' in body) || body.view?.callback_id !== 'kit_frame_folder_preview' || !body.view.hash) return
+    if (action.type !== 'plain_text_input' || !fields.some(([key]) => fieldBlock(key) === action.block_id)) return
+    const view = body.view
+    const pending = Symbol()
+    previewPending.set(view.id, pending)
+    try {
+      // Coalesce fast typing and use Slack's hash so an older result cannot
+      // replace the confirmation after the reviewer clicks Continue.
+      await new Promise(resolve => setTimeout(resolve, 350))
+      if (previewPending.get(view.id) !== pending) return
+      const input = JSON.parse(view.private_metadata) as Input
+      const context = await authorized(input, body.team?.id || '', body.user.id)
+      if (previewPending.get(view.id) !== pending) return
+      const edits = renameEdits(view.state?.values ?? {}, action)
+      await client.views.update({ view_id: view.id, hash: view.hash, view: folderReviewModal(context, edits) })
+    } catch {
+      // The authoritative validation runs on Continue. A stale hash or a
+      // failed refresh must never interrupt editing or change upload state.
+    } finally {
+      if (previewPending.get(view.id) === pending) previewPending.delete(view.id)
+    }
+  })
   app.view('kit_frame_folder_preview', async ({ ack, body, view, client }) => {
+    previewPending.delete(view.id)
     await ack({ response_action: 'update', view: simpleView('Folder upload', 'Preparing filenames…') })
     try {
       const input = JSON.parse(view.private_metadata) as Input
       const context = await authorized(input, body.team?.id || '', body.user.id)
-      input.base = view.state.values.folder_name?.value?.value || ''
-      await client.views.update({ view_id: view.id, view: confirmation(context, input) })
+      if (input.form !== 'batch') throw new Error('The naming form changed. Open the latest folder card.')
+      input.edits = renameEdits(view.state.values)
+      const preview = previewBatchRename(context, input.edits)
+      await client.views.update({ view_id: view.id, view: preview.error ? folderReviewModal(context, input.edits) : confirmation(context, input) })
     } catch (error) {
       await client.views.update({ view_id: view.id, view: simpleView('Review needed', error instanceof Error ? error.message : 'Could not prepare filenames.') })
     }
@@ -85,7 +144,7 @@ export function registerUploadFolderHandlers(app: App): void {
     try {
       const input = JSON.parse(body.view.private_metadata || '') as Input
       const context = await authorized(input, body.team?.id || '', body.user.id)
-      await client.views.update({ view_id: body.view.id, view: folderReviewModal(context, input.base || '', input.date || uploadDate()) })
+      await client.views.update({ view_id: body.view.id, view: folderReviewModal(context, requireEdits(input)) })
     } catch (error) {
       await client.views.update({ view_id: body.view.id, view: simpleView('Review needed', error instanceof Error ? error.message : 'Folder changed.') })
     }
@@ -95,7 +154,7 @@ export function registerUploadFolderHandlers(app: App): void {
     try {
       const input = JSON.parse(view.private_metadata) as Input
       const context = await authorized(input, body.team?.id || '', body.user.id)
-      const names = input.cancel ? [] : folderNames(context, input.base || '', input.date || '')
+      const names = input.cancel ? [] : batchFolderNames(context, requireEdits(input))
       if (!input.cancel) {
         const files = context.files.filter(f => f.state === 'awaiting')
         for (let start = 0; start < files.length; start += 4) {

@@ -1,4 +1,4 @@
-import { distinctUploadName, extension, suggestedUploadName, validateUploadName, type UploadApproval } from './upload-approval'
+import { extension, validateBatchUploadName, type UploadApproval, type UploadSource } from './upload-approval'
 
 export const folderUploadsEnabled = () => process.env.FRAMEIO_FOLDER_UPLOADS_ENABLED !== 'false'
 export type UploadFolder = {
@@ -21,33 +21,60 @@ export function uploadFolderPath(path: string): string {
 export function folderDropboxUrl(path: string): string {
   return `https://www.dropbox.com/home${('/Ranger & Fox' + path).split('/').map(encodeURIComponent).join('/')}`
 }
-export function uploadDate(now = new Date()): string {
-  const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', year: '2-digit', month: '2-digit', day: '2-digit' }).formatToParts(now)
-  const part = (type: string) => parts.find(p => p.type === type)?.value || ''
-  return `${part('month')}${part('day')}${part('year')}`
+export type BatchRename = { prefix: string; suffix: string; find: string; replacement: string }
+export const emptyBatchRename = (): BatchRename => ({ prefix: '', suffix: '', find: '', replacement: '' })
+export const MAX_BATCH_RENAME_FIELD = 120
+export const MAX_FOLDER_REVIEW_FILES = 100
+export type RenamePart = { text: string; changed?: true }
+export type RenamePreview = { rows: Array<FolderName & { original: string; parts: RenamePart[] }>; error?: string }
+
+const leaf = (path: string) => path.slice(path.lastIndexOf('/') + 1)
+const canonical = (name: string) => name.normalize('NFC').toLowerCase()
+function originalName(row: UploadApproval): string {
+  const observedPath = (row.source_payload as Partial<UploadSource> | null)?.name
+  const observed = typeof observedPath === 'string' ? leaf(observedPath) : ''
+  const stored = leaf(row.source_path)
+  return canonical(observed) === canonical(stored) ? observed : stored
 }
-export function folderSuggestedBase(client: string, project: string, folder: string): string {
-  const base = suggestedUploadName(client, project, 'upload.mp4').replace(/\.mp4$/i, '')
-  if (/\/02_delivery(?:\/|$)/i.test(folder)) return base
-  const phase = /(?:^|[_\s-])(anim(?:ation)?|edit|storyboard|boards?|styleframes?|design|final)(?:[_\s-]*([rv]\d+))?(?=[_\s.-]|$)/i.exec(folder.split('/').pop() || '')
-  return base + (phase ? `_${[phase[1], phase[2]].filter(Boolean).join('_')}` : '')
-}
-export function folderNames(context: FolderContext, base: string, date: string): FolderName[] {
-  if (!/^\d{6}$/.test(date)) throw new Error('Invalid upload date.')
+
+/** Plan changes only for the currently awaiting manifest, not arbitrary files on Dropbox. */
+export function previewBatchRename(context: FolderContext, edit: BatchRename): RenamePreview {
   const pending = context.files.filter(f => f.state === 'awaiting').sort((a, b) => a.source_path.localeCompare(b.source_path) || a.id.localeCompare(b.id))
-  if (!pending.length || pending.length > 100) throw new Error('This folder changed or exceeds the 100-file review limit. Reopen its latest card.')
-  const occupied = new Map<string, string[]>()
-  return pending.map(row => {
-    const ext = extension(row.source_path)
-    const technical = /\/02_delivery(?:\/|$)/i.test(context.folder.folder_path)
-    const suffix = technical ? `_${ext.slice(1).toUpperCase()}` : ''
-    const initial = `${base}${suffix}_${date}${ext}`
-    const invalid = validateUploadName(initial, row.source_path)
-    if (invalid) throw new Error(invalid)
-    const parent = row.source_path.slice(0, row.source_path.lastIndexOf('/')).toLowerCase()
-    const used = occupied.get(parent) || []
-    const name = used.some(n => n.toLowerCase() === initial.toLowerCase()) ? distinctUploadName(initial, used) : initial
-    used.push(name); occupied.set(parent, used)
-    return { id: row.id, name }
+  if (!pending.length || pending.length > MAX_FOLDER_REVIEW_FILES) return { rows: [], error: 'This folder changed or exceeds the 100-file review limit. Reopen its latest card.' }
+  if (Object.values(edit).some(value => typeof value !== 'string' || value.length > MAX_BATCH_RENAME_FIELD)) return { rows: [], error: 'Each edit must be 120 characters or fewer.' }
+  let error = !edit.find && edit.replacement ? 'Enter the text to replace first.' : undefined
+  const targets = new Set<string>()
+  const sources = new Map(pending.map(row => [canonical(row.source_path), row.id]))
+  const rows = pending.map(row => {
+    const original = originalName(row)
+    const ext = extension(original)
+    const stem = original.slice(0, original.length - ext.length)
+    const parts: RenamePart[] = []
+    if (edit.prefix) parts.push({ text: edit.prefix, changed: true })
+    const replace = edit.find && edit.find !== edit.replacement
+    const fragments = replace ? stem.split(edit.find) : [stem]
+    fragments.forEach((fragment, i) => {
+      if (i > 0 && edit.replacement) parts.push({ text: edit.replacement, changed: true })
+      if (fragment) parts.push({ text: fragment })
+    })
+    if (edit.suffix) parts.push({ text: edit.suffix, changed: true })
+    if (ext) parts.push({ text: ext })
+    const name = parts.map(part => part.text).join('')
+    const target = canonical(row.source_path.slice(0, row.source_path.lastIndexOf('/') + 1) + name)
+    const sourceOwner = sources.get(target)
+    error ||= validateBatchUploadName(name, original) || undefined
+    if (targets.has(target) || (sourceOwner && sourceOwner !== row.id)) {
+      error ||= 'Two files would share a name, or a rename would take another file’s current name. Adjust the edits before continuing.'
+    }
+    targets.add(target)
+    // Avoid excessive Slack formatting elements for repetitive replacements.
+    return { id: row.id, original, name, parts: parts.length <= 16 ? parts : [{ text: name, changed: true as const }] }
   })
+  return { rows, error }
+}
+
+export function batchFolderNames(context: FolderContext, edits: BatchRename): FolderName[] {
+  const { rows, error } = previewBatchRename(context, edits)
+  if (error) throw new Error(error)
+  return rows.map(({ id, name }) => ({ id, name }))
 }

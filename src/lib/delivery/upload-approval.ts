@@ -11,6 +11,7 @@ export type UploadApproval = {
   collision_channel_id: string | null; collision_message_ts: string | null
   notice_token: string | null; notice_dirty: boolean; detail: string | null; created_at: string; updated_at: string
   review_slot_id?: string | null; review_notice_closed?: boolean
+  folder_batch_name?: boolean
 }
 
 export interface UploadSource {
@@ -49,7 +50,7 @@ export function buildUploadRenameIntent(row: UploadApproval, current: RenameMeta
   const exact = current.id === row.source_file_id && current.rev === row.source_rev && current.size === row.source_size &&
     typeof current.path_display === 'string' && current.path_display.toLowerCase() === row.source_path.toLowerCase()
   if ((!exact && !approvedRenameMatches(row, current)) || !row.approved_by || !row.approved_name ||
-    validateUploadName(row.approved_name, row.source_path) || !Number.isSafeInteger(row.source_size) || row.source_size <= 0 ||
+    validateApprovedUploadName(row, row.approved_name) || !Number.isSafeInteger(row.source_size) || row.source_size <= 0 ||
     !current.content_hash || !/^[a-f0-9]{64}$/i.test(current.content_hash)) {
     throw new Error('Cannot verify the approved Dropbox content before renaming')
   }
@@ -79,6 +80,21 @@ export function validateUploadName(name: string, original: string): string | nul
   if (/(?:^|_)\d{4}[a-z]?(?=_)/i.test(name)) return 'Leave internal project numbers out of the client-facing filename.'
   if (extension(name).toLowerCase() !== extension(original).toLowerCase()) return 'Keep the original file extension.'
   return null
+}
+
+/** The batch editor changes the stem only; these are still safe, single filenames. */
+export function validateBatchUploadName(name: string, original: string): string | null {
+  const ext = extension(name)
+  const stem = name.slice(0, name.length - ext.length)
+  if (!stem.trim() || /^\.+$/.test(stem.trim()) || name.length > 240 || /[/\\<>:"|?*\x00-\x1f\x7f]/.test(name) || /[.\s]$/.test(name)) {
+    return 'Use a filename up to 240 characters, without paths, reserved characters, or a trailing space or dot.'
+  }
+  if (ext.toLowerCase() !== extension(original).toLowerCase()) return 'Keep the original file extension.'
+  return null
+}
+
+export function validateApprovedUploadName(row: Pick<UploadApproval, 'folder_batch_name' | 'source_path'>, name: string): string | null {
+  return row.folder_batch_name ? validateBatchUploadName(name, row.source_path) : validateUploadName(name, row.source_path)
 }
 
 export function distinctUploadName(name: string, occupied: string[]): string {

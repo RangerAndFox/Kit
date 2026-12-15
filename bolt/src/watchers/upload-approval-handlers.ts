@@ -1,7 +1,7 @@
 import type { App } from '@slack/bolt'
 import type { ModalView } from '@slack/types'
 import { createAdminClient } from '../../../src/lib/supabase/admin'
-import { validateUploadName, type UploadApproval, type UploadSource } from '../../../src/lib/delivery/upload-approval'
+import { validateApprovedUploadName, validateUploadName, type UploadApproval, type UploadSource } from '../../../src/lib/delivery/upload-approval'
 import { assertUploadReviewer, getUploadApproval } from '../../../src/lib/delivery/upload-approval-store'
 import { uploadApprovalConflicts, verifyApprovalSource } from './dropbox'
 import { decidedUploadMessage } from './upload-approval-card'
@@ -224,7 +224,7 @@ export function registerUploadApprovalHandlers(app: App): void {
         if (input.decision !== 'new') throw new Error('This form is outdated. Reopen Review & upload; duplicate decisions are now requested after approval.')
       }
       if (input.decision !== 'skip') {
-        const invalid = validateUploadName(input.name, row.source_path)
+        const invalid = validateApprovedUploadName(row, input.name)
         if (invalid) throw new Error(invalid)
         if (!await verifyApprovalSource(row)) throw new Error('The Dropbox source changed. Reopen the latest request.')
       }
