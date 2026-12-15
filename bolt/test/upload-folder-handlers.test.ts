@@ -8,7 +8,7 @@ vi.mock('../../src/lib/delivery/upload-folder-store',()=>({folderRpc:mocks.rpc,p
 vi.mock('../../src/lib/delivery/upload-approval-store',()=>({assertUploadReviewer:mocks.authorize}))
 vi.mock('../src/watchers/dropbox',()=>({verifyApprovalSource:mocks.source}))
 vi.mock('../src/watchers/upload-folder-notices',()=>({syncUploadFolderNotices:mocks.sync}))
-import { registerUploadFolderHandlers } from '../src/watchers/upload-folder-handlers'
+import { folderReviewModal, registerUploadFolderHandlers } from '../src/watchers/upload-folder-handlers'
 const handlers=new Map<string,(p:Record<string,unknown>)=>Promise<void>>()
 const client={views:{open:vi.fn(),update:vi.fn()},chat:{postMessage:vi.fn()}}
 let context:FolderContext
@@ -22,7 +22,9 @@ beforeEach(()=>{
   const register=(id:unknown,fn:unknown)=>{if(typeof id==='string')handlers.set(id,fn as (p:Record<string,unknown>)=>Promise<void>);else if(id instanceof RegExp)handlers.set('folder_action',fn as (p:Record<string,unknown>)=>Promise<void>)}
   registerUploadFolderHandlers({action:register,view:register,client} as unknown as App)
 })
-const input={id:'folder',generation:2,base:'R&F_Microsoft_Foundry',date:'111726'}
+const edits={prefix:'Client_',suffix:'_Final',find:'captions',replacement:'CC'}
+const input={id:'folder',generation:2,form:'batch',edits}
+const state=(selected=edits)=>({values:Object.fromEntries(Object.entries(selected).map(([key,value])=>[`folder_rename_${key}`,{kit_frame_folder_edit:{value}}]))})
 it('a failed modal open reports the error privately rather than silently doing nothing',async()=>{
   client.views.open.mockRejectedValue(new Error('Slack trigger expired'))
   const ack=vi.fn()
@@ -37,7 +39,7 @@ async function confirm(extra:Record<string,unknown>={}) {
 it('verifies every source then queues the complete exact manifest with the authenticated actor',async()=>{
   await confirm()
   expect(mocks.source).toHaveBeenCalledTimes(3)
-  expect(mocks.rpc).toHaveBeenCalledWith('decide_frame_upload_folder',expect.objectContaining({p_actor:'UPRODUCER',p_workspace:'workspace',p_generation:2,p_cancel:false,p_names:expect.arrayContaining([{id:'file0',name:'R&F_Microsoft_Foundry_TTML_111726.ttml'}])}))
+  expect(mocks.rpc).toHaveBeenCalledWith('decide_frame_upload_folder',expect.objectContaining({p_actor:'UPRODUCER',p_workspace:'workspace',p_generation:2,p_cancel:false,p_names:expect.arrayContaining([{id:'file0',name:'Client_CC_Final.ttml'}])}))
 })
 it('Cancel upload skips pending files with no provider reads',async()=>{
   await confirm({cancel:true})
@@ -62,4 +64,42 @@ it('a losing concurrent confirmation does not refresh or claim success',async()=
   mocks.rpc.mockResolvedValue(false);await confirm()
   expect(mocks.sync).not.toHaveBeenCalled()
   expect(JSON.stringify(client.views.update.mock.calls)).toContain('Another reviewer decided this folder')
+})
+it('the editor previews all 100 filenames and uses changes only for the display until confirmation',async()=>{
+  context.files=Array.from({length:100},(_,i)=>({id:`id${i}`,state:'awaiting',source_path:`web/captions${i}.vtt`} as UploadApproval))
+  const modal=folderReviewModal(context,edits)
+  const blocks=JSON.stringify(modal.blocks)
+  expect(blocks).toContain('captions99.vtt')
+  expect(blocks).toContain('"bold":true')
+  expect(blocks).toContain('green_circle')
+  expect(modal.blocks.filter(block=>block.type==='input')).toHaveLength(4)
+  expect(mocks.rpc).not.toHaveBeenCalled()
+})
+it('live typing uses the newest field value, preserves other fields and supplies the Slack view hash',async()=>{
+  await handlers.get('kit_frame_folder_edit')!({ack:vi.fn(),body:{team:{id:'TTEAM'},user:{id:'UPRODUCER'},view:{id:'view',hash:'view-hash',callback_id:'kit_frame_folder_preview',private_metadata:JSON.stringify(input),state:state()}},action:{type:'plain_text_input',block_id:'folder_rename_prefix',value:'Updated_'},client})
+  const request=client.views.update.mock.calls.at(-1)?.[0]
+  expect(request.hash).toBe('view-hash')
+  expect(JSON.stringify(request.view.blocks)).toContain('Updated_')
+  expect(JSON.stringify(request.view.blocks)).toContain('_Final')
+  expect(mocks.source).not.toHaveBeenCalled()
+  expect(mocks.rpc).not.toHaveBeenCalled()
+})
+it('Continue shows exactly the submitted edits and Go back restores them, without queuing',async()=>{
+  const body={team:{id:'TTEAM'},user:{id:'UPRODUCER'}}
+  await handlers.get('kit_frame_folder_preview')!({ack:vi.fn(),body,view:{id:'view',state:state(),private_metadata:JSON.stringify(input)},client})
+  const review=client.views.update.mock.calls.at(-1)?.[0].view
+  expect(review.callback_id).toBe('kit_frame_folder_confirm')
+  expect(JSON.parse(review.private_metadata).edits).toEqual(edits)
+  expect(JSON.stringify(review.blocks)).toContain('green_circle')
+  await handlers.get('kit_frame_folder_back')!({ack:vi.fn(),body:{...body,view:{id:'view',private_metadata:review.private_metadata}},client})
+  const editor=client.views.update.mock.calls.at(-1)?.[0].view
+  expect(editor.callback_id).toBe('kit_frame_folder_preview')
+  expect(JSON.stringify(editor.blocks)).toContain('"initial_value":"Client_"')
+  expect(mocks.rpc).not.toHaveBeenCalled()
+})
+it('invalid batch edits block confirmation, and pre-release forms require a fresh preview',async()=>{
+  await confirm({edits:{...edits,prefix:'../'}})
+  await confirm({edits:undefined,base:'R&F_Example_Project',date:'121526'})
+  expect(mocks.source).not.toHaveBeenCalled()
+  expect(mocks.rpc).not.toHaveBeenCalled()
 })

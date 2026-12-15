@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { folderNames, folderSuggestedBase, uploadDate, uploadFolderPath, folderDropboxUrl, type FolderContext } from './upload-folder'
+import { batchFolderNames, emptyBatchRename, previewBatchRename, uploadFolderPath, folderDropboxUrl, type FolderContext } from './upload-folder'
 import type { UploadApproval } from './upload-approval'
 const root='/production/2026/2646_Microsoft_Foundry/09_Outgoing/02_Delivery/111726'
 const context=(names:string[]):FolderContext=>({folder:{folder_path:uploadFolderPath(`${root}/Web/video.mp4`)} as FolderContext['folder'],files:names.map((name,i)=>({id:String(i),state:'awaiting',source_path:`${root}/${name}`} as UploadApproval)),slots:[],dirty:[],legacy:[]})
@@ -12,18 +12,30 @@ test('folder key groups nested deliverables but separates projects, dates and ou
   assert.throws(()=>uploadFolderPath('/wrong/file.mp4'))
   assert.ok(folderDropboxUrl(root).includes('Ranger%20%26%20Fox'))
 })
-test('Delivery uses actual formats and distinct numbers, preserving extensions and subfolders',()=>{
-  const c=context(['Web/a.mp4','Web/b.mp4','Web/c.vtt','Broadcast/a.mov'])
-  const names=folderNames(c,'R&F_Microsoft_Foundry','111726')
-  assert.equal(new Set(names.map(n=>n.name)).size,4)
-  assert.ok(names.some(n=>n.name==='R&F_Microsoft_Foundry_MP4_111726_02.mp4'))
-  assert.ok(names.some(n=>n.name==='R&F_Microsoft_Foundry_VTT_111726.vtt'))
-  assert.throws(()=>folderNames(c,'../../bad','111726'))
+test('blank edits preserve detected names, spelling, capitalization and extension across subfolders',()=>{
+  const c=context(['Web/hero.mp4','Web/Captions.vtt','Broadcast/hero.mp4','Web/previous.mov'])
+  c.files[0].source_payload={ name: '111726/Web/Hero.MP4' }
+  c.files[3].state='complete'
+  assert.deepEqual(batchFolderNames(c,emptyBatchRename()),[
+    {id:'2',name:'hero.mp4'},{id:'1',name:'Captions.vtt'},{id:'0',name:'Hero.MP4'},
+  ])
 })
-test('Client Progress retains an editable phase prefix; no phase or render checkbox is required',()=>{
-  const c=context(['edit.mp4']);c.folder.folder_path=c.folder.folder_path.replace('02_delivery','01_client progress')
-  assert.equal(folderNames(c,'R&F_Microsoft_Foundry_Edit_V6','111726')[0].name,'R&F_Microsoft_Foundry_Edit_V6_111726.mp4')
-  assert.equal(folderNames(c,'R&F_Microsoft_Foundry','111726').length,1)
-  assert.match(folderSuggestedBase('Microsoft','Foundry',c.folder.folder_path.replace('111726','111726_edit_v6')),/edit_v6$/)
-  assert.equal(uploadDate(new Date('2026-11-18T01:00:00Z')),'111726')
+test('prefix, suffix and literal replacement act on the stem only, with exact changed spans',()=>{
+  const c=context(['Web/Old.[v1].[v1].VTT'])
+  const edits={prefix:'R&F ',suffix:' Final',find:'[v1]',replacement:'$& v2'}
+  const preview=previewBatchRename(c,edits)
+  assert.equal(preview.error,undefined)
+  assert.deepEqual(preview.rows[0].parts.filter(p=>p.changed).map(p=>p.text),['R&F ','$& v2','$& v2',' Final'])
+  assert.deepEqual(batchFolderNames(c,edits),[{id:'0',name:'R&F Old.$& v2.$& v2 Final.VTT'}])
+  assert.equal(batchFolderNames(c,{...emptyBatchRename(),find:'VTT',replacement:'MP4'})[0].name,'Old.[v1].[v1].VTT')
+  assert.equal(batchFolderNames(c,{...emptyBatchRename(),find:'[v1]'})[0].name,'Old...VTT')
+})
+test('invalid names, same-parent duplicates and renames into a pending source fail closed',()=>{
+  const c=context(['Web/Hero-temp.mp4','Web/Hero.mp4'])
+  assert.throws(()=>batchFolderNames(c,{...emptyBatchRename(),find:'-temp'}),/share a name/)
+  assert.throws(()=>batchFolderNames(context(['A.mp4','AA.mp4']),{...emptyBatchRename(),find:'A',replacement:'AA'}),/current name/)
+  assert.throws(()=>batchFolderNames(c,{...emptyBatchRename(),replacement:'new'}),/text to replace/)
+  assert.throws(()=>batchFolderNames(c,{...emptyBatchRename(),prefix:'../'}),/reserved characters/)
+  assert.throws(()=>batchFolderNames(context(['a.mov']),{...emptyBatchRename(),find:'a'}),/filename/)
+  assert.throws(()=>batchFolderNames(context(Array.from({length:101},(_,i)=>i+'.mp4')),emptyBatchRename()),/100-file/)
 })

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 import { PGlite } from '@electric-sql/pglite'
-import { folderNames, uploadFolderPath, type FolderContext } from '../src/lib/delivery/upload-folder'
+import { batchFolderNames, emptyBatchRename, uploadFolderPath, type FolderContext } from '../src/lib/delivery/upload-folder'
 
 const ws='11111111-1111-4111-8111-111111111111', project='22222222-2222-4222-8222-222222222222'
 const root='/production/2026/2646_Microsoft_Foundry/09_Outgoing/02_Delivery/111726'
@@ -14,7 +14,7 @@ test('folder snapshot: one winner, exact revision membership, atomic queue/cance
       create table workspaces(id uuid primary key);create table projects(id uuid primary key,workspace_id uuid,status text,unique(workspace_id,id));
       create table dropbox_event_inbox(event_key text unique,event_type text,payload jsonb,source_cursor text);
       insert into workspaces values('${ws}');insert into projects values('${project}','${ws}','active');`)
-    for(const file of ['20261010143816_frame_upload_approvals.sql','20261010153609_frame_upload_collision_owner.sql','20261026181526_frame_upload_review_reconciliation.sql','20261026184307_frame_upload_review_aliases.sql','20261117153133_folder_upload_reviews.sql']) {
+    for(const file of ['20261010143816_frame_upload_approvals.sql','20261010153609_frame_upload_collision_owner.sql','20261026181526_frame_upload_review_reconciliation.sql','20261026184307_frame_upload_review_aliases.sql','20261117153133_folder_upload_reviews.sql','20261215164103_frame_upload_folder_batch_names.sql']) {
       await db.exec(await readFile(new URL(`../supabase/migrations/${file}`,import.meta.url),'utf8'))
     }
     await db.exec('set role service_role')
@@ -32,20 +32,25 @@ test('folder snapshot: one winner, exact revision membership, atomic queue/cance
     assert.equal((await db.query<{ok:boolean}>('select claim_frame_upload_folder_notice($1,$2) ok',[first.folder.id,other])).rows[0].ok,false)
     assert.equal((await db.query<{ok:boolean}>('select save_frame_upload_folder_notice($1,$2,$3,$4) ok',[first.folder.id,token,'GSHARED','100.1'])).rows[0].ok,true)
     assert.equal((await db.query<{ok:boolean}>('select save_frame_upload_folder_notice($1,$2,$3,$4) ok',[first.folder.id,token,'GOTHER','200.1'])).rows[0].ok,false)
-    const decide=async(c:FolderContext,cancel=false,actor='UPRODUCER',workspace=ws)=>(await db.query<{ok:boolean}>('select decide_frame_upload_folder($1,$2,$3,$4,$5,$6) ok',[c.folder.id,workspace,actor,c.folder.generation,JSON.stringify(cancel?[]:folderNames(c,'R&F_Microsoft_Foundry','111726')),cancel])).rows[0].ok
+    const names=(c:FolderContext)=>batchFolderNames(c,{...emptyBatchRename(),prefix:'Client '})
+    const decide=async(c:FolderContext,cancel=false,actor='UPRODUCER',workspace=ws)=>(await db.query<{ok:boolean}>('select decide_frame_upload_folder($1,$2,$3,$4,$5,$6) ok',[c.folder.id,workspace,actor,c.folder.generation,JSON.stringify(cancel?[]:names(c)),cancel])).rows[0].ok
     assert.equal(await decide(first,false,'UARTIST','99999999-9999-4999-8999-999999999999'),false)
     // Incomplete/invalid manifests must roll back every file and queue insert.
     await assert.rejects(db.query('select decide_frame_upload_folder($1,$2,$3,$4,$5,false)',[first.folder.id,ws,'UPRODUCER',first.folder.generation,JSON.stringify([{id:first.files[0].id,name:'bad.mov'}])]))
-    const partial=folderNames(first,'R&F_Microsoft_Foundry','111726')
-    const last=[...partial].sort((a,b)=>a.id.localeCompare(b.id)).at(-1)!
-    last.name='../bad.mp4'
-    await assert.rejects(db.query('select decide_frame_upload_folder($1,$2,$3,$4,$5,false)',[first.folder.id,ws,'UPRODUCER',first.folder.generation,JSON.stringify(partial)]))
+    for(const invalid of ['../bad.mp4','bad:name.mp4','bad.exe','']) {
+      const partial=names(first)
+      const last=[...partial].sort((a,b)=>a.id.localeCompare(b.id)).at(-1)!
+      last.name=invalid
+      await assert.rejects(db.query('select decide_frame_upload_folder($1,$2,$3,$4,$5,false)',[first.folder.id,ws,'UPRODUCER',first.folder.generation,JSON.stringify(partial)]),/Invalid filename/)
+    }
+    await assert.rejects(db.query("select decide_frame_upload($1,$2,'UPRODUCER','Client edit.mp4','new')",[first.files.find(f=>f.source_path.endsWith('edit.mp4'))!.id,ws]),/Invalid client-facing filename/)
     assert.equal((await db.query<{n:number}>("select count(*)::int n from frame_upload_approvals where state='awaiting'")).rows[0].n,4,'a late failure rolls back earlier row decisions')
     assert.equal((await db.query<{n:number}>('select count(*)::int n from dropbox_event_inbox')).rows[0].n,0)
     assert.equal(await decide(first),true)
     assert.equal(await decide(first,false,'UCD'),false,'simultaneous second reviewer cannot rename or queue again')
     assert.equal((await db.query<{n:number}>('select count(*)::int n from dropbox_event_inbox')).rows[0].n,4)
     assert.equal((await db.query<{n:number}>("select count(*)::int n from frame_upload_approvals where approved_by='UPRODUCER' and state='approved'")).rows[0].n,4)
+    assert.equal((await db.query<{n:number}>("select count(*)::int n from frame_upload_approvals where folder_batch_name and approved_name like 'Client %'")).rows[0].n,4)
     const added=await register('Web/03_Stills/later.jpg')
     assert.equal(await decide(first),false,'new arrivals never inherit an earlier folder approval')
     const second=await prepare()
@@ -58,6 +63,11 @@ test('folder snapshot: one winner, exact revision membership, atomic queue/cance
     assert.equal((await db.query<{state:string}>('select state from frame_upload_approvals where id=$1',[replacement])).rows[0].state,'skipped')
     assert.equal((await db.query<{state:string}>('select state from frame_upload_approvals where id=$1',[added])).rows[0].state,'superseded')
     assert.equal((await db.query<{n:number}>('select count(*)::int n from dropbox_event_inbox')).rows[0].n,4,'cancel has no upload effect')
+    const video=first.files.find(f=>f.source_path.endsWith('edit.mp4'))!.id
+    const collision=(await db.query<{approval_version:number}>("update frame_upload_approvals set state='collision' where id=$1 returning approval_version",[video])).rows[0]
+    const resolve="select resolve_frame_upload_collision($1,$2,$3,$4,'Client edit_02.mp4','keep_both') ok"
+    assert.equal((await db.query<{ok:boolean}>(resolve,[video,ws,'UCD',collision.approval_version])).rows[0].ok,false)
+    assert.equal((await db.query<{ok:boolean}>(resolve,[video,ws,'UPRODUCER',collision.approval_version])).rows[0].ok,true)
     // An outcome arriving during Slack rendering cannot be acknowledged by an old snapshot.
     const row=first.files[0]
     await db.query("update frame_upload_approvals set state='complete',frame_file_id='frame-ready',notice_dirty=true,updated_at=clock_timestamp() where id=$1",[row.id])

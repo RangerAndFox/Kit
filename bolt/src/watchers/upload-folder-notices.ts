@@ -4,7 +4,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { createAdminClient } from '../../../src/lib/supabase/admin'
 import { uploadReviewers } from '../../../src/lib/delivery/upload-approval'
 import { getUploadApproval } from '../../../src/lib/delivery/upload-approval-store'
-import { folderSuggestedBase, uploadDate, type FolderContext } from '../../../src/lib/delivery/upload-folder'
+import type { FolderContext } from '../../../src/lib/delivery/upload-folder'
 import { folderRpc, prepareUploadFolder } from '../../../src/lib/delivery/upload-folder-store'
 import { deliverSlackOnce } from '../../../src/lib/slack/durable-delivery'
 import { collisionCard } from './upload-collision'
@@ -27,7 +27,7 @@ export async function syncUploadFolderNotices(app: App, requestId?: string): Pro
         continue // Do not replay terminal history as a new notification.
       }
       const db = createAdminClient() as unknown as SupabaseClient
-      const { data: project, error } = await db.from('projects').select('project_manager_slack_id,external_ids,project_code,name,client')
+      const { data: project, error } = await db.from('projects').select('project_manager_slack_id,external_ids,project_code,name')
         .eq('id', folder.project_id).eq('workspace_id', folder.workspace_id).single()
       if (error || !project) throw new Error('Folder project unavailable')
       const users = uploadReviewers(project)
@@ -39,8 +39,7 @@ export async function syncUploadFolderNotices(app: App, requestId?: string): Pro
         if (!await folderRpc<boolean>('save_frame_upload_folder_notice', { p_id: folder.id, p_token: token, p_channel: channel, p_ts: ts || null })) throw new Error('Folder sender lease changed')
       }
       await save()
-      const content = uploadFolderCard(context, `${project.project_code} — ${project.name}`,
-        folderSuggestedBase(project.client, project.name, folder.folder_path), uploadDate())
+      const content = uploadFolderCard(context, `${project.project_code} — ${project.name}`)
       let ts = folder.slack_message_ts
       if (ts) await app.client.chat.update({ channel, ts, ...content })
       else ts = await deliverSlackOnce({ key: `frame-upload-folder:${folder.id}`, channel, ...content })

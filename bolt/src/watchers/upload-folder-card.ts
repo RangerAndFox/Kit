@@ -1,8 +1,8 @@
-import type { KnownBlock } from '@slack/types'
-import { folderDropboxUrl, folderNames, type FolderContext } from '../../../src/lib/delivery/upload-folder'
+import type { KnownBlock, RichTextSection } from '@slack/types'
+import { folderDropboxUrl, type FolderContext, type RenamePreview } from '../../../src/lib/delivery/upload-folder'
 
 const escape = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-export function uploadFolderCard(context: FolderContext, label: string, base: string, date: string): { text: string; blocks: KnownBlock[] } {
+export function uploadFolderCard(context: FolderContext, label: string): { text: string; blocks: KnownBlock[] } {
   const { folder, files } = context
   const pending = files.filter(f => f.state === 'awaiting')
   const active = files.filter(f => ['approved', 'uploading'].includes(f.state)).length
@@ -12,8 +12,7 @@ export function uploadFolderCard(context: FolderContext, label: string, base: st
   const lines = [`*${escape(label)}*`, `Files were added to <${folderDropboxUrl(folder.folder_path)}|Dropbox>.`]
   if (pending.length) {
     lines.push(`${pending.length} file${pending.length === 1 ? '' : 's'} ready for review.`)
-    const type = /\/02_delivery(?:\/|$)/.test(folder.folder_path) ? '[format]' : '[phase in editable name]'
-    lines.push(`Naming: \`${escape(base)}${type === '[format]' ? '_[format]' : ''}_${date}.[extension]\``)
+    lines.push('Keep the filenames or batch rename them before uploading.')
   }
   if (active || collisions || complete) lines.push(`${active} uploading · ${collisions} awaiting duplicate decision · ${complete} complete`)
   const blocks: KnownBlock[] = [{ type: 'section', text: { type: 'mrkdwn', text: lines.join('\n') } }]
@@ -23,7 +22,24 @@ export function uploadFolderCard(context: FolderContext, label: string, base: st
   ] })
   return { text, blocks }
 }
-export function folderNamePreview(context: FolderContext, base: string, date: string): string {
-  const names = folderNames(context, base, date)
-  return names.slice(0, 12).map(n => n.name).join('\n') + (names.length > 12 ? `\n…and ${names.length - 12} more files` : '')
+export function folderNamePreview(preview: RenamePreview): KnownBlock[] {
+  const sections = preview.rows.map(({ original, name, parts }): RichTextSection => {
+    if (name === original) return { type: 'rich_text_section', elements: [{ type: 'text', text: original }] }
+    return {
+      type: 'rich_text_section',
+      elements: [
+        { type: 'emoji', name: 'green_circle' },
+        { type: 'text', text: ` ${original} → ` },
+        ...(!name || name.length > 240 ? [{ type: 'text' as const, text: name ? `${name.slice(0, 240)}…` : '(empty filename)' }]
+          : parts.map(part => ({ type: 'text' as const, text: part.text, ...(part.changed ? { style: { bold: true } } : {}) }))),
+      ],
+    }
+  })
+  // Use literal rich text (not mrkdwn) so filenames cannot create Slack mentions or links.
+  const blocks: KnownBlock[] = []
+  if (preview.error) blocks.push({ type: 'section', text: { type: 'plain_text', text: preview.error } })
+  for (let i = 0; i < sections.length; i += 10) {
+    blocks.push({ type: 'rich_text', elements: [{ type: 'rich_text_list', style: 'bullet', elements: sections.slice(i, i + 10) }] })
+  }
+  return blocks
 }
