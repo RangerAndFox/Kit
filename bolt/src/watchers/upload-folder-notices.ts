@@ -4,8 +4,10 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { createAdminClient } from '../../../src/lib/supabase/admin'
 import { uploadReviewers } from '../../../src/lib/delivery/upload-approval'
 import { getUploadApproval } from '../../../src/lib/delivery/upload-approval-store'
+import { isVideoFilename } from '../../../src/lib/delivery/pairing'
 import type { FolderContext } from '../../../src/lib/delivery/upload-folder'
 import { folderRpc, prepareUploadFolder } from '../../../src/lib/delivery/upload-folder-store'
+import { frameioPublicUrl } from '../../../src/lib/frameio/safe-fetch'
 import { deliverSlackOnce } from '../../../src/lib/slack/durable-delivery'
 import { collisionCard } from './upload-collision'
 import { uploadFolderCard } from './upload-folder-card'
@@ -26,7 +28,8 @@ export async function syncUploadFolderNotices(app: App, requestId?: string): Pro
         success = true
         continue // Do not replay terminal history as a new notification.
       }
-      const db = createAdminClient() as unknown as SupabaseClient
+      const admin = createAdminClient()
+      const db = admin as unknown as SupabaseClient
       const { data: project, error } = await db.from('projects').select('project_manager_slack_id,external_ids,project_code,name')
         .eq('id', folder.project_id).eq('workspace_id', folder.workspace_id).single()
       if (error || !project) throw new Error('Folder project unavailable')
@@ -51,7 +54,7 @@ export async function syncUploadFolderNotices(app: App, requestId?: string): Pro
         ...context.legacy,
       ]
       const edited = new Set<string>()
-      let legacyClean = true
+      let noticesClean = true
       for (const copy of old) {
         if (!copy.slack_channel_id || !copy.slack_message_ts || copy.slack_message_ts === ts) continue
         const key = `${copy.slack_channel_id}:${copy.slack_message_ts}`
@@ -61,15 +64,43 @@ export async function syncUploadFolderNotices(app: App, requestId?: string): Pro
           await app.client.chat.update({ channel: copy.slack_channel_id, ts: copy.slack_message_ts,
           text: 'Grouped into the folder upload request.', blocks: [{ type: 'section', text: { type: 'plain_text', text: 'Use the shared folder request’s UPLOAD TO FRAME or CANCEL UPLOAD buttons. This individual request no longer needs a separate approval.' } }] })
         } catch {
-          legacyClean = false
+          noticesClean = false
           console.warn('[upload-folder] Individual card cleanup deferred', copy.id)
         }
         edited.add(key)
       }
-      // Actual same-name conflicts still belong only to the original approver.
+      const announced = new Set<string>()
       for (const dirty of context.dirty) {
         const row = await getUploadApproval(dirty.id)
         if (row.project_id !== folder.project_id || row.workspace_id !== folder.workspace_id) throw new Error('Folder outcome scope changed')
+        if (row.state === 'complete' && row.approved_at && row.frame_file_id && isVideoFilename(row.source_path)) {
+          try {
+            // Use the verified transfer's containing folder, not the file URL
+            // or the Dropbox folder that grouped the approval.
+            const { data: transfer, error } = await admin.from('frameio_delivery_transfers')
+              .select('frameio_folder_id,frameio_share_url')
+              .eq('project_id', folder.project_id).eq('dropbox_file_id', row.source_file_id).eq('dropbox_rev', row.source_rev)
+              .eq('frameio_file_id', row.frame_file_id).eq('state', 'ready').is('retired_at', null).maybeSingle()
+            if (error) throw new Error('Ready video transfer could not be read')
+            if (transfer?.frameio_share_url && transfer.frameio_folder_id) {
+              const url = frameioPublicUrl(transfer.frameio_share_url).href
+              if (/[<>|]/.test(url)) throw new Error('Unexpected Frame.io folder URL')
+              // Batch rows share an approval timestamp, including after a
+              // collision decision. Several videos in one destination need one reply.
+              const key = `frame-upload-ready:${folder.id}:${row.approved_at}:${transfer.frameio_folder_id}`
+              if (!announced.has(key)) {
+                await save(ts)
+                await deliverSlackOnce({ key, channel, threadTs: ts,
+                  text: `Video ready — <${url.replace(/&/g, '&amp;')}|Open containing folder in Frame.io>.` })
+                announced.add(key)
+              }
+            }
+          } catch {
+            noticesClean = false
+            console.warn('[upload-folder] Frame.io folder link delivery deferred', row.id)
+          }
+        }
+        // Actual same-name conflicts still belong only to the original approver.
         if (row.state !== 'collision' && !row.collision_message_ts) continue
         if (!row.approved_by) throw new Error('Missing collision owner')
         const dm = row.collision_channel_id || (await app.client.conversations.open({ users: row.approved_by })).channel?.id
@@ -83,7 +114,7 @@ export async function syncUploadFolderNotices(app: App, requestId?: string): Pro
           .eq('id', row.id).eq('workspace_id', folder.workspace_id).eq('approved_by', row.approved_by)
         if (result.error) throw new Error('Collision receipt checkpoint failed')
       }
-      success = legacyClean
+      success = noticesClean
     } catch {
       console.warn('[upload-folder] Folder card refresh deferred', group.project_id)
     } finally {
