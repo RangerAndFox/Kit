@@ -44,6 +44,10 @@ export function fileExt(name: string): string {
   return i >= 0 ? name.slice(i + 1).toLowerCase() : ''
 }
 
+export function isVideoFilename(name: string): boolean {
+  return VIDEO_EXTS.has(fileExt(name))
+}
+
 /**
  * Normalize a filename to a comparison stem: drop the extension, lowercase,
  * and collapse separators so "Spot_V3 final.mov" and "spot-v3-final.wav" match.
@@ -58,9 +62,8 @@ export function fileStem(name: string): string {
 }
 
 function isExpectedKind(file: SpecsFile): boolean {
-  const ext = fileExt(file.name)
-  if (file.kind === 'video') return VIDEO_EXTS.has(ext)
-  return AUDIO_EXTS.has(ext)
+  if (file.kind === 'video') return isVideoFilename(file.name)
+  return AUDIO_EXTS.has(fileExt(file.name))
 }
 
 /**
