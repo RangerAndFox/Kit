@@ -1377,8 +1377,10 @@ export async function handleNewDelivery(app: App, d: Delivery, event: ClaimedDro
   const folderPath = `03_Outgoing / ${subfolderLine}`
   const folderShare = await ensureFrameioFolderShare({
     projectId: project.id,
-    frameioProjectId: frameioId,
-    frameioFolderId: targetFolderId,
+    // On a retry the Dropbox breadcrumb can resolve to a different folder.
+    // Use the transfer's verified destination, including for version stacks.
+    frameioProjectId: transfer.frameio_project_id,
+    frameioFolderId: transfer.frameio_folder_id,
     folderPath,
     shareName: `${project.project_code || project.name} – ${subfolderLine}`,
     fileName,
