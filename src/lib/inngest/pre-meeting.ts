@@ -12,6 +12,7 @@
  * Spec: docs/superpowers/specs/2026-05-21-pre-meeting-briefings-design.md
  */
 
+import { studioClosed } from '../time/studio-closure'
 import { inngest } from './client'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { fetchUpcomingEvents } from '@/lib/integrations/google-calendar'
@@ -54,6 +55,7 @@ export const preMeetingScan = inngest.createFunction(
     triggers: [{ cron: 'TZ=America/Detroit */15 * * * 1-5' }],
   },
   async ({ step, logger }) => {
+    if (studioClosed()) return { skipped: 'studio-closed' }
     if (!ingestEnabled()) {
       return { skipped: true, reason: 'GOOGLE_CALENDAR_INGEST_ENABLED is false' }
     }
@@ -270,6 +272,7 @@ export const preMeetingDispatch = inngest.createFunction(
     triggers: [{ event: 'pre-meeting/dispatch' }],
   },
   async ({ event, step }) => {
+    if (studioClosed()) return { skipped: 'studio-closed' }
     if (!ingestEnabled()) {
       return { skipped: true }
     }

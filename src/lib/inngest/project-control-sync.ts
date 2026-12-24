@@ -14,6 +14,7 @@
  * with fakes. Gated on PROJECT_CONTROL_SYNC_ENABLED and a configured workbook.
  */
 
+import { studioClosed } from '../time/studio-closure'
 import { randomUUID } from 'node:crypto'
 import { isOperationalProject } from '../project-control/project-filters'
 import { RetryAfterError } from 'inngest'
@@ -275,7 +276,7 @@ export async function runProjectControlSync(
         }
 
         const refreshChannel = extra ? slackChannelId(extra) : null
-        const missingRefreshControl = Boolean(extra && deps.canvas.ensureProjectRefreshControl && refreshChannel
+        const missingRefreshControl = Boolean(!studioClosed(Date.parse(deps.now())) && extra && deps.canvas.ensureProjectRefreshControl && refreshChannel
           && isOperationalProject(row['Project Number']?.display || '', row.Status?.display || '')
           && (!b.refresh_message_url || b.refresh_channel_id !== refreshChannel))
         if (!options.refresh && hash === b.last_row_hash && b.sync_status === 'synced' && !missingGeneratedView && !missingRefreshControl) {
@@ -304,7 +305,7 @@ export async function runProjectControlSync(
         const projectNumber = row['Project Number']?.display || 'Project'
         const title = controlCanvasTitle(projectNumber)
         let refreshUrl = b.refresh_message_url
-        if (extra && deps.canvas.ensureProjectRefreshControl && isOperationalProject(projectNumber, row.Status?.display || '')) {
+        if (!studioClosed(Date.parse(deps.now())) && extra && deps.canvas.ensureProjectRefreshControl && isOperationalProject(projectNumber, row.Status?.display || '')) {
           const channelId = slackChannelId(extra)
           if (channelId && (!refreshUrl || b.refresh_channel_id !== channelId)) {
             const startedAt = b.refresh_started_at || deps.now()

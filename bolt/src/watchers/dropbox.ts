@@ -14,6 +14,7 @@
  * Webhook signature is verified via HMAC-SHA256 of the raw POST body
  * using DROPBOX_APP_SECRET, per Dropbox's spec.
  */
+import { studioClosed } from '../../../src/lib/time/studio-closure'
 import crypto from 'node:crypto'
 import type { App } from '@slack/bolt'
 import { createAdminClient } from '../../../src/lib/supabase/admin'
@@ -391,7 +392,7 @@ async function dispatchDropboxEvent(app: App, event: ClaimedDropboxEvent): Promi
     return
   }
   const delivered = await handleNewDelivery(app, payload, event)
-  if (delivered && /02_Delivery/i.test(payload.subfolder || '')) {
+  if (!studioClosed() && delivered && /02_Delivery/i.test(payload.subfolder || '')) {
     const safeName = String(payload.safeName || '')
     const projectName = safeName.replace(/^\d+[A-Za-z]?[_-]/, '').replace(/[_-]+/g, ' ').trim() || safeName
     import('../celebrations/celebrations')
@@ -657,7 +658,7 @@ async function handleAccessibilitySrt(
   try {
     result = await processSrtFile({ path: d.path, sizeBytes: d.sizeBytes })
   } catch (err: any) {
-    const channel = await resolveProjectChannelBySafeName(d.safeName)
+    const channel = studioClosed() ? null : await resolveProjectChannelBySafeName(d.safeName)
     if (channel) {
       await app.client.chat
         .postMessage({
@@ -677,7 +678,7 @@ async function handleAccessibilitySrt(
 
   console.log(`[dropbox-watcher] captions generated from ${d.path} (${result.cueCount} cues)`)
 
-  const channel = await resolveProjectChannelBySafeName(d.safeName)
+  const channel = studioClosed() ? null : await resolveProjectChannelBySafeName(d.safeName)
   if (!channel) return
   const siblings = result.generated.map((p) => `\`${p.split('/').pop()}\``).join(', ')
   await app.client.chat
@@ -778,7 +779,7 @@ async function handleAeRenderFarmDrop(
   }
 
   console.log(`[dropbox-watcher] AE render submitted: ${uncPath}`)
-  if (channel) {
+  if (!studioClosed() && channel) {
     await app.client.chat.postMessage({
       channel,
       text:
@@ -1420,7 +1421,7 @@ export async function handleNewDelivery(app: App, d: Delivery, event: ClaimedDro
   // A durable share event is the notification outbox. If its Sheet half is
   // temporarily unavailable, the recovery sweep will send exactly one post;
   // posting here without that event would create an untracked duplicate.
-  if (shouldNotify && progression?.eventId) {
+  if (!studioClosed() && shouldNotify && progression?.eventId) {
     await notifyProjectShare(app, {
       project,
       folderLabel: subfolderLine,

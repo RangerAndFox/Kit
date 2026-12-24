@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 const io = vi.hoisted(() => ({ scan: vi.fn(), mark: vi.fn(), post: vi.fn(), convert: vi.fn(), attempt: vi.fn(), success: vi.fn() }))
 vi.mock('../../src/lib/inngest/client', () => ({ inngest: { createFunction: (_config: unknown, handler: unknown) => handler } }))
 vi.mock('../../src/lib/delivery/dropbox-watcher', () => ({ scanDeliveryQueue: io.scan, markFileNotified: io.mark, resolveDeliveryChannel: async () => ({ channelId: 'C1', projectName: 'Project' }) }))
@@ -8,7 +8,10 @@ vi.mock('../../src/lib/health/state', () => ({ recordCronSuccess: io.success, re
 vi.mock('../../src/lib/slack/durable-delivery', () => ({ deliverSlackOnce: io.post }))
 import { deliveryDropboxScan } from '../../src/lib/inngest/delivery-crons'
 
+afterEach(() => { vi.useRealTimers() })
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-12-23T14:00:00Z'))
   vi.resetAllMocks()
   process.env.DROPBOX_ACCESS_TOKEN = 'test'
   process.env.SLACK_BOT_TOKEN = 'test'

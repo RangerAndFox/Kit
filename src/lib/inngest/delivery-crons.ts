@@ -15,6 +15,7 @@
  * no Slack token, etc.).
  */
 
+import { studioClosed } from '../time/studio-closure'
 import { inngest } from './client'
 import { createAdminClient } from '../supabase/admin'
 import { scanDeliveryQueue, markFileNotified, resolveDeliveryChannel } from '../delivery/dropbox-watcher'
@@ -71,6 +72,7 @@ export const deliveryDropboxScan = inngest.createFunction(
     triggers: [{ cron: '*/1 * * * *' }], // every minute (Inngest min granularity)
   },
   async ({ step, logger }) => {
+    if (studioClosed()) return { skipped: 'studio-closed' }
     await step.run('heartbeat', async () => {
       try { await recordCronAttempt('delivery-dropbox-scan') } catch {}
       return true
@@ -199,6 +201,7 @@ export const deliverySpecsScan = inngest.createFunction(
     triggers: [{ cron: '*/1 * * * *' }],
   },
   async ({ step }) => {
+    if (studioClosed()) return { skipped: 'studio-closed' }
     await step.run('heartbeat', async () => {
       try { await recordCronAttempt('delivery-specs-scan') } catch {}
       return true
@@ -229,6 +232,7 @@ export const deliveryJobNotifier = inngest.createFunction(
     triggers: [{ cron: '*/3 * * * *' }],
   },
   async ({ step }) => {
+    if (studioClosed()) return { skipped: 'studio-closed' }
     const sb = createAdminClient()
     // Filter acknowledged terminal states BEFORE limiting, so old completions
     // cannot starve new jobs. Oldest candidates get serviced first.
