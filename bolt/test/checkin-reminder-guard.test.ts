@@ -22,12 +22,29 @@ describe('live nudge and confirmation ownership guards', () => {
     }) }) }) })
     const staff = { select: () => staff, eq: () => staff, maybeSingle: async () => ({ data: { harvest_user_id: 7 } }) }
     mocks.from.mockReturnValueOnce(staff)
+    if (!off) mocks.from.mockReturnValueOnce({ select: () => ({ eq: () => ({ limit: async () => ({ data: [{ id: 'S' }] }) }) }) })
     mocks.off.mockResolvedValue(off)
     mocks.list.mockResolvedValue([{ hours: 1, spent_date: row.check_in_date }])
     mocks.rpc.mockResolvedValue({ data: true })
     expect(await nudgePendingCheckins(app)).toEqual({ nudged: 0 })
     expect(mocks.list).toHaveBeenCalledTimes(off ? 0 : 1)
     expect(postMessage).not.toHaveBeenCalled()
+  })
+  it.each([true, false])('never suppresses a nudge based on a shared account (configured bucket: %s)', async bucket => {
+    vi.stubEnv('HARVEST_FREELANCER_USER_ID', bucket ? '7' : '99')
+    try {
+      const staff = { select: () => staff, eq: () => staff, maybeSingle: async () => ({ data: { harvest_user_id: 7 } }),
+        limit: async () => ({ data: bucket ? [{ id: 'S' }] : [{ id: 'S' }, { id: 'T' }] }) }
+      mocks.from.mockReturnValueOnce({ select: () => ({ gte: () => ({ in: async () => ({
+        data: [{ ...row, staff_id: 'S', status: 'sent', parsed_entries: [] }], error: null,
+      }) }) }) }).mockReturnValueOnce(staff).mockReturnValueOnce(staff)
+        .mockReturnValueOnce({ update: () => ({ eq: () => ({ eq: async () => ({ error: null }) }) }) })
+      mocks.off.mockResolvedValue(false)
+      mocks.rpc.mockResolvedValue({ data: true, error: null })
+      expect(await nudgePendingCheckins(app)).toEqual({ nudged: 1 })
+      expect(mocks.list).not.toHaveBeenCalled()
+      expect(postMessage).toHaveBeenCalledOnce()
+    } finally { vi.unstubAllEnvs() }
   })
   it.each([false, null])('does not nudge a stale copy when ownership is %s', async data => {
     mocks.from.mockReturnValue({ select: () => ({ gte: () => ({ in: async () => ({ data: [row], error: null }) }) }) })
