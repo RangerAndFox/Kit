@@ -66,7 +66,7 @@ import {
 } from '../checkins/reply'
 
 /**
- * The thread ts to reply into for a DM (Slack Assistant / "Agents & AI Apps"
+ * The thread ts for ordinary conversation in a DM (Slack Assistant / "Agents & AI Apps"
  * pane). Replies MUST be threaded to the conversation root to appear inside the
  * user's assistant view — a non-threaded reply lands in the main DM flow (the
  * "History" pane) and looks like it "randomly" left the thread.
@@ -76,6 +76,7 @@ import {
  * always thread to `thread_ts` (falling back to the message's own ts for the
  * rare top-level event). Returns undefined outside DMs — channel @mentions
  * post in the main flow by design so they're visible to the whole channel.
+ * Hours messages are the exception: the check-in handlers post in the main DM.
  */
 function dmThreadTs(m: any): string | undefined {
   if (m?.channel_type !== 'im') return undefined
@@ -553,7 +554,6 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
         channelId,
         messageText,
         messageTs,
-        threadTs: assistantThreadTs,
       })
       if (handled) return
     }

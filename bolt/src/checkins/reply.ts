@@ -589,7 +589,7 @@ export async function handleCheckinReply(opts: {
     return true
   }
 
-  // Post confirmation card threaded under the original DM.
+  // Keep the confirmation card in the main chat with the reminder and receipt.
   await app.client.chat.postMessage({
     channel: open.dm_channel_id,
     text: 'Confirm hours',

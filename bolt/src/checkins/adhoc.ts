@@ -41,7 +41,9 @@ async function loadStaffBySlackId(slackUserId: string): Promise<StaffRow | null>
 }
 
 /**
- * Handle an unprompted hours message. Returns true if handled.
+ * Handle an unprompted hours message. Like scheduled check-ins and Harvest
+ * receipts, all responses stay in the main DM, even for a threaded input.
+ * Returns true if handled.
  */
 export async function handleAdhocHoursEntry(opts: {
   app: App
@@ -49,16 +51,14 @@ export async function handleAdhocHoursEntry(opts: {
   channelId: string
   messageText: string
   messageTs: string
-  threadTs?: string
 }): Promise<boolean> {
-  const { app, slackUserId, channelId, messageText, messageTs, threadTs } = opts
+  const { app, slackUserId, channelId, messageText, messageTs } = opts
 
   // 1. Staff lookup — required for harvest_user_id attribution
   const staff = await loadStaffBySlackId(slackUserId)
   if (!staff) {
     await app.client.chat.postMessage({
       channel: channelId,
-      thread_ts: threadTs,
       text:
         ":wave: I don't have you in the staff directory yet — ask an admin to run the staff sync and set your role.",
     })
@@ -67,7 +67,6 @@ export async function handleAdhocHoursEntry(opts: {
   if (!staff.harvest_user_id) {
     await app.client.chat.postMessage({
       channel: channelId,
-      thread_ts: threadTs,
       text:
         ":warning: You're in the directory but not mapped to a Harvest user. Ask an admin to check your email matches Harvest.",
     })
@@ -79,7 +78,6 @@ export async function handleAdhocHoursEntry(opts: {
     // confusing here, so we acknowledge and stop.
     await app.client.chat.postMessage({
       channel: channelId,
-      thread_ts: threadTs,
       text:
         ":lock: Hours logging through Kit is only enabled for in-house employees right now. Log freelance hours directly in Harvest.",
     })
@@ -102,7 +100,6 @@ export async function handleAdhocHoursEntry(opts: {
     console.warn(`[adhoc-hours] parse failed: ${err.message}`)
     await app.client.chat.postMessage({
       channel: channelId,
-      thread_ts: threadTs,
       text: ":thinking_face: I couldn't parse that. Try _'4h on Rayfin'_.",
     })
     return true
@@ -156,7 +153,6 @@ export async function handleAdhocHoursEntry(opts: {
     console.warn(`[adhoc-hours] insert failed: ${error?.message}`)
     await app.client.chat.postMessage({
       channel: channelId,
-      thread_ts: threadTs,
       text: ":warning: Something went wrong saving your entry. Try again in a moment.",
     })
     return true
@@ -165,7 +161,6 @@ export async function handleAdhocHoursEntry(opts: {
   // 5. Post the confirmation card
   await app.client.chat.postMessage({
     channel: channelId,
-    thread_ts: threadTs,
     text: 'Confirm hours',
     blocks: buildConfirmBlocks({ checkinId: row.id, entries: resolved, anchorDate: today, currentDate: today }),
   })
