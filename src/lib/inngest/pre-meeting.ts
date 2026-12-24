@@ -26,7 +26,7 @@ import {
 } from '@/lib/agent/bizdev-briefing'
 import { matchAttendeesToStaff } from '@/lib/agent/briefing-composer'
 import { briefingDue, deliverBriefingToRecipient, occurrenceSummaryStatus } from '@/lib/agent/briefing-delivery'
-import { recordCronSuccess } from '@/lib/health/state'
+import { recordCronAttempt, recordCronSuccess } from '@/lib/health/state'
 
 
 function ingestEnabled(): boolean {
@@ -54,13 +54,13 @@ export const preMeetingScan = inngest.createFunction(
     triggers: [{ cron: 'TZ=America/Detroit */15 * * * 1-5' }],
   },
   async ({ step, logger }) => {
-    await step.run('heartbeat', async () => {
-      try { await recordCronSuccess('pre-meeting-scan') } catch {}
-      return true
-    })
     if (!ingestEnabled()) {
       return { skipped: true, reason: 'GOOGLE_CALENDAR_INGEST_ENABLED is false' }
     }
+    await step.run('heartbeat', async () => {
+      try { await recordCronAttempt('pre-meeting-scan') } catch {}
+      return true
+    })
 
     const lead = leadTimeMs()
     const now = Date.now()
@@ -80,23 +80,18 @@ export const preMeetingScan = inngest.createFunction(
       const sb = createAdminClient()
 
       const workspaceId = process.env.KIT_DEFAULT_WORKSPACE_ID
-      let projectsQuery = sb
+      if (!workspaceId) throw new Error('Meeting scan needs a verified workspace')
+      const projectsQuery = sb
         .from('projects')
         .select('id, name, client, project_code, brief_summary, external_ids')
         .eq('status', 'active')
         .limit(50)
-      if (workspaceId) {
-        projectsQuery = projectsQuery.eq('workspace_id', workspaceId)
-      } else {
-        console.warn(
-          '[pre-meeting-scan] KIT_DEFAULT_WORKSPACE_ID is not set; classifier may see projects from all workspaces',
-        )
-      }
-      const { data: projectRows } = await projectsQuery
+      const { data: projectRows, error: projectsError } = await projectsQuery.eq('workspace_id', workspaceId)
+      if (projectsError) throw new Error('Meeting project lookup failed')
 
       // Bizdev-role staff emails (+ aliases) — gates the bizdev briefing
       // path for meetings that don't classify to any project.
-      const { data: bizdevStaffRows } = await sb
+      const { data: bizdevStaffRows, error: bizdevError } = await sb
         .from('staff')
         .select('email, email_aliases')
         .eq('role', 'bizdev')
@@ -112,7 +107,7 @@ export const preMeetingScan = inngest.createFunction(
       // Full active staff directory — used to decide, per event, whether an
       // unmatched meeting is a bizdev conversation (matched internal staffer +
       // external attendee), and later to resolve recipients at dispatch.
-      const { data: staffRows } = await sb
+      const { data: staffRows, error: staffError } = await sb
         .from('staff')
         .select('id, email, email_aliases, slack_user_id, full_name, is_active')
         .eq('is_active', true)
@@ -120,12 +115,13 @@ export const preMeetingScan = inngest.createFunction(
       // Which events are already tracked — one batched query instead of one
       // per event per replay.
       const eventIds = events.map((ev: any) => ev.event_id)
-      const { data: existingRows } = eventIds.length
+      const { data: existingRows, error: existingError } = eventIds.length
         ? await sb
             .from('meeting_briefings')
             .select('event_id, status')
             .in('event_id', eventIds)
-        : { data: [] }
+        : { data: [], error: null }
+      if (bizdevError || staffError || existingError) throw new Error('Meeting routing lookup failed')
       const alreadyTracked = (existingRows || [])
         .filter((r: any) => r.status !== 'failed')
         .map((r: any) => r.event_id)
@@ -258,6 +254,7 @@ export const preMeetingScan = inngest.createFunction(
       )
     }
 
+    await step.run('scan-complete', () => recordCronSuccess('pre-meeting-scan'))
     return { scheduled: dispatches.length, scanned: events.length }
   },
 )

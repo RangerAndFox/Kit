@@ -40,6 +40,7 @@ import { maybeParticipate } from '../participation/participant'
 
 import { runOrchestrator } from '../llm/orchestrator'
 import { appendAssistantTurn, hasPendingClarification, hasPendingDeliverySpec } from '../llm/memory'
+import { confirmedChannelSpecs, specField } from './confirmed-specs'
 import { deliverySpecFollowup, isDeliverySpecQuestion } from '../llm/delivery-spec'
 import { hasCheckinReplyIntent } from '../checkins/reply-intent'
 import { setThinking, clearThinking } from '../llm/status'
@@ -463,7 +464,8 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
   }
   const guidanceInput = clarifyingGuide ? `Explain how to ${messageText}` : messageText
   const commandRequest = isCommandRequest(messageText)
-  const deliverySpecInquiry = !clarifyingGuide && (isDeliverySpecQuestion(messageText) ||
+  const field = !clarifyingGuide && channelType !== 'im' ? specField(messageText) : null
+  const deliverySpecInquiry = !clarifyingGuide && (field !== null || isDeliverySpecQuestion(messageText) ||
     (!commandRequest && !isGuidanceQuestion(guidanceInput) && hasPendingDeliverySpec(teamId, channelId, userId) &&
       !(channelType === 'im' && (hasCheckinReplyIntent(messageText, 0) || parseConfirmDecision(messageText)))))
   const guidanceQuestion = !deliverySpecInquiry && isGuidanceQuestion(guidanceInput)
@@ -519,6 +521,12 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
     workspaceId ? resolveUserContext(workspaceId, userId, userEmail) : Promise.resolve(null),
     workspaceId ? resolveProjectFromChannel(workspaceId, channelId) : Promise.resolve(null),
   ])
+
+  if (field && channelProject && user) {
+    const answer = await confirmedChannelSpecs(channelId, channelProject, field).catch(() => null)
+    await postReply(answer || deliverySpecFollowup(true))
+    return
+  }
 
   // Instruction questions must bypass ALL action handlers, including a
   // pending onboarding flow or notes/hour parsers from an earlier turn.
@@ -723,22 +731,23 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
 async function resolveProjectFromChannel(
   workspaceId: string,
   channelId: string,
-): Promise<{ name: string; client: string | null; code: string | null } | null> {
+): Promise<{ id: string; name: string; client: string | null; code: string | null } | null> {
   if (!workspaceId || !channelId) return null
   try {
     const supabase = createAdminClient()
     const { data } = await supabase
       .from('projects')
-      .select('name, client, project_code')
+      .select('id, name, client, project_code')
       .eq('workspace_id', workspaceId)
       .or(
         `external_links->>slack_id.eq.${channelId},external_links->>slack_channel_id.eq.${channelId},slack_channel_id.eq.${channelId}`,
       )
-      .limit(1)
+      .limit(2)
       .maybeSingle()
 
     if (data?.name) {
       return {
+        id: data.id,
         name: data.name,
         client: (data as any).client || null,
         code: (data as any).project_code || null,

@@ -1152,10 +1152,24 @@ async function readTableForProject(config: WorkbookConfig, sheetId: number | und
   return rows.filter((row) => row[headers[0]] === projectNumber)
 }
 
+const specHeaders = ['Project ID','Dimensions','Frame Rate','Duration','Audio Requirements','Primary File Type','Notes','Specs Status'] as const
+
+/** Live read: don't trust column offsets or use the first of conflicting rows. */
+export async function readConfirmedSpecs(config: WorkbookConfig, projectNumber: string) {
+  if (config.layout !== 'rf-production-v1' || config.specsSheetId == null) return null
+  const data = await getGridData(config, { startRowIndex: config.headerRow - 1, startColumnIndex: 0, endColumnIndex: specHeaders.length },
+    'formattedValue,effectiveValue', config.specsSheetId)
+  if (!specHeaders.every((h, i) => normalizeCell(data[0]?.values?.[i]).display.trim() === h)) return null
+  const matches = data.slice(1).filter(row => normalizeCell(row.values?.[0]).display.trim() === projectNumber)
+  if (matches.length !== 1 || normalizeCell(matches[0].values?.[7]).display.trim() !== 'Confirmed') return null
+  return Object.fromEntries(specHeaders.slice(1, 6).map((field, i) =>
+    [field, normalizeCell(matches[0].values?.[i + 1]).display.trim()]))
+}
+
 export async function readProjectSupplement(config: WorkbookConfig, projectNumber: string): Promise<ProjectSupplement> {
   const [projectRows, specRows, workback, links, deliverables, assignments, statusLog] = await Promise.all([
     readTableForProject(config, config.sheetId, RF_PRODUCTION_PROJECT_HEADERS, projectNumber),
-    readTableForProject(config, config.specsSheetId, ['Project ID','Dimensions','Frame Rate','Duration','Audio Requirements','Primary File Type','Notes','Specs Status'], projectNumber),
+    readTableForProject(config, config.specsSheetId, specHeaders, projectNumber),
     readTableForProject(config, config.workbackSheetId, ['Project ID','Task','Phase','Start Date','Due Date','Owner','Status','% Complete','Notes','Milestone URL','Sort Order','Show on Canvas'], projectNumber),
     readTableForProject(config, config.linksSheetId, ['Project ID','Link Type','Label','URL','Active','Sort Order'], projectNumber),
     readTableForProject(config, config.deliverablesSheetId, ['Project ID','Deliverable','Specs','Delivery Link','Status','Sort Order'], projectNumber),
@@ -1200,7 +1214,7 @@ export function createCachedProjectSupplementReader(): typeof readProjectSupplem
       cacheKey = key
       snapshot = Promise.all([
         readTableRows(config, config.sheetId, RF_PRODUCTION_PROJECT_HEADERS),
-        readTableRows(config, config.specsSheetId, ['Project ID','Dimensions','Frame Rate','Duration','Audio Requirements','Primary File Type','Notes','Specs Status']),
+        readTableRows(config, config.specsSheetId, specHeaders),
         readTableRows(config, config.workbackSheetId, ['Project ID','Task','Phase','Start Date','Due Date','Owner','Status','% Complete','Notes','Milestone URL','Sort Order','Show on Canvas']),
         readTableRows(config, config.linksSheetId, ['Project ID','Link Type','Label','URL','Active','Sort Order']),
         readTableRows(config, config.deliverablesSheetId, ['Project ID','Deliverable','Specs','Delivery Link','Status','Sort Order']),

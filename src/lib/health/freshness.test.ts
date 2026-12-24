@@ -201,10 +201,12 @@ describe('checkCronFreshness — schedule-aware weekday crons', () => {
 it('keeps Friday monitored success fresh on Monday but still flags a stale live queue', () => {
   const now = new Date('2026-10-19T04:05:00Z')
   const success = '2026-10-17T03:50:00Z'
-  const out = checkCronFreshness({ 'pre-meeting-scan': success, 'dropbox-inbox-sweep': success }, now, {})
+  const enabled = { GOOGLE_CALENDAR_INGEST_ENABLED: 'true' }
+  assert.ok(!checkCronFreshness({}, now, {}).some(c => c.key === 'cron:pre-meeting-scan'))
+  const out = checkCronFreshness({ 'pre-meeting-scan': success, 'dropbox-inbox-sweep': success }, now, enabled)
   assert.equal(find(out, 'cron:pre-meeting-scan').ok, true)
   assert.equal(find(out, 'cron:dropbox-inbox-sweep').ok, false)
-  const later = checkCronFreshness({ 'pre-meeting-scan': success }, new Date('2026-10-19T05:00:00Z'), {})
+  const later = checkCronFreshness({ 'pre-meeting-scan': success }, new Date('2026-10-19T05:00:00Z'), enabled)
   assert.equal(find(later, 'cron:pre-meeting-scan').ok, false)
 })
 it('preserves the owning worker weekday interval policy through schedule enrollment', () => {
