@@ -1,3 +1,4 @@
+import { producerExceptions } from './model'
 import { it } from 'node:test'
 import assert from 'node:assert/strict'
 import type { SupabaseClient } from '@supabase/supabase-js'
@@ -47,6 +48,23 @@ it('all workspace/project/member tables are scoped before the service-role read'
     }
   }
 })
+it('reports a late queue and blocked project with scoped owner, last sync and safe destination', async () => {
+  const project_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+  const last = new Date(Date.now() - 3_600_000).toISOString()
+  const db = fake({
+    projects: { data: [{ id: project_id, name: 'Sample', project_code: '2652', project_manager_slack_id: 'U123456' }], error: null },
+    team_members: { data: [{ slack_user_id: 'U123456', name: 'Producer' }], error: null },
+    project_control_bindings: { data: [{ id: 'x', project_id, sync_status: 'error', last_synced_at: last }], error: null },
+    elevenlabs_studio_jobs: { data: ['1', '2'].map(id => ({ id, kit_project_id: project_id, status: 'queued', created_at: last })), error: null },
+  })
+  const blocked = producerExceptions(await loadWorkingWorld(scope, db.client))
+  assert.equal(blocked.length, 2)
+  const sync = blocked.find(t => t.source === 'sync')!
+  assert.equal(sync.owner, 'Producer')
+  assert.equal(sync.lastSuccess, last)
+  assert.equal(sync.href, '/control-center/projects/' + project_id)
+  assert.ok(blocked.some(t => t.source === 'voice' && t.state === 'blocked'))
+})
 it('studio-wide health is withheld when more than one workspace exists', async () => {
   const db = fake({ workspaces: { data: [{ id: 'workspace-a' }, { id: 'workspace-b' }], error: null } })
   const data = await loadWorkingWorld(scope, db.client)
@@ -76,5 +94,7 @@ it('missing health evidence is unknown and only relevant providers are queried',
   assert.equal(data.agents.find(a => a.id === 'delivery')?.state, 'unknown')
   const health = db.calls.find(c => c.table === 'system_health')!
   assert.ok(health.methods.some(m => m.name === 'in' && m.args[0] === 'key'))
-  assert.ok(health.methods.some(m => m.name === 'limit' && m.args[0] === 8))
+  const keys = health.methods.find(m => m.name === 'in')!.args[1] as string[]
+  assert.ok(['voice-queue', 'project-sync', 'briefing-receipts', 'upload-routing'].every(key => keys.includes(key)))
+  assert.ok(health.methods.some(m => m.name === 'limit' && m.args[0] === keys.length))
 })

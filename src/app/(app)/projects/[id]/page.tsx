@@ -1,5 +1,6 @@
-import { UnavailableSurface } from '@/components/unavailable-surface'
+import { redirect } from 'next/navigation'
 
-export default function ProjectDetailPage() {
-  return <UnavailableSurface title="Project detail is temporarily unavailable" detail="Use the authenticated Control Center and the project’s Google Sheet and Slack Canvases for current information while this page is connected to authoritative project data." />
+export default async function ProjectDetailPage({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params
+  redirect(/^[a-f0-9-]{36}$/i.test(id) ? `/control-center/projects/${id}` : '/projects')
 }

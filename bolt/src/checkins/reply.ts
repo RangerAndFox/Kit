@@ -167,7 +167,7 @@ export async function handleParsedCheckinText(opts: {
   const parsedRow = await findParsedCheckin(opts.slackUserId)
   if (opts.expectedCheckinId && parsedRow?.id !== opts.expectedCheckinId) return false
   console.log(
-    `[checkin-confirm] typed "${opts.replyText.slice(0, 20)}" from ${opts.slackUserId} → decision=${decision}, parsedRow=${parsedRow?.id || 'none'}`,
+    `[checkin-confirm] decision=${decision}, found=${!!parsedRow}`,
   )
   if (!parsedRow) {
     // Decision word but no pending check-in: tell them, so a lost "yes"
@@ -326,13 +326,13 @@ Return ONLY the JSON object, no prose, no code fences.`
 
   const json = extractJsonObject(text)
   if (!json) {
-    throw new Error(`LLM returned no complete JSON object: ${text.slice(0, 200)}`)
+    throw new Error('LLM returned no complete JSON object')
   }
   let parsed: any
   try {
     parsed = JSON.parse(json)
   } catch {
-    throw new Error(`LLM returned non-JSON: ${text.slice(0, 200)}`)
+    throw new Error('LLM returned non-JSON')
   }
   return {
     entries: Array.isArray(parsed.entries) ? parsed.entries : [],

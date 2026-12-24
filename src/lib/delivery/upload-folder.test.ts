@@ -37,5 +37,5 @@ test('invalid names, same-parent duplicates and renames into a pending source fa
   assert.throws(()=>batchFolderNames(c,{...emptyBatchRename(),replacement:'new'}),/text to replace/)
   assert.throws(()=>batchFolderNames(c,{...emptyBatchRename(),prefix:'../'}),/reserved characters/)
   assert.throws(()=>batchFolderNames(context(['a.mov']),{...emptyBatchRename(),find:'a'}),/filename/)
-  assert.throws(()=>batchFolderNames(context(Array.from({length:101},(_,i)=>i+'.mp4')),emptyBatchRename()),/100-file/)
+  assert.throws(()=>batchFolderNames(context(Array.from({length:501},(_,i)=>i+'.mp4')),emptyBatchRename()),/500 files/)
 })

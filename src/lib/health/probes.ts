@@ -16,6 +16,7 @@ import { assertNoStalledDeliveryReceipts } from '../slack/durable-delivery'
 import { listTranscriptFiles, driveTranscriptsFolderId } from '../integrations/drive-transcripts'
 import type { CheckResult, Status } from './diff'
 import { runHealthProbe as probe } from './probe'
+import { studioOutcomeProbes } from './studio-outcomes'
 import { deliveryQueueDetail } from './delivery-queue'
 import { mostRecentScheduledFire, intervalElapsedMs } from './cron-schedule'
 import { getCronSpecs, RAILWAY_CRON_IDS, type CronRegistration } from './cron-specs'
@@ -27,6 +28,7 @@ import { getCronSpecs, RAILWAY_CRON_IDS, type CronRegistration } from './cron-sp
  */
 export async function runIntegrationProbes(): Promise<CheckResult[]> {
   const probes: Array<Promise<CheckResult>> = [
+    ...studioOutcomeProbes(),
     probe('delivery-notifications', 'Delivery notification receipts', assertNoStalledDeliveryReceipts),
     probe('control-outbox', 'Control requests and alerts', async (signal) => {
       const { data, error } = await outboxDb().from('kit_control_outbox').select('id,status,created_at')

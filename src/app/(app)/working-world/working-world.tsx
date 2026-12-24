@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { ArrowUpRight, Focus, MessageSquare, Pause, Play, RotateCcw, RotateCw, Send, ZoomIn, ZoomOut } from 'lucide-react'
 import { DEFAULT_CITY_VIEW, normalizeView, WORLD_COLORS, type CityView } from '@/lib/working-world/city'
 import { WORLD_REFRESH_MS, WORLD_STALE_MS, WORLD_STATE_LABELS } from '@/lib/working-world/catalog'
-import { safeWorldHref } from '@/lib/working-world/model'
+import { producerExceptions, safeWorldHref } from '@/lib/working-world/model'
 import type { WorldAnswer, WorldSnapshot, WorldTask } from '@/lib/working-world/types'
 import { CityCanvas } from './city-canvas'
 import styles from './working-world.module.css'
@@ -35,6 +35,7 @@ export function WorkingWorld({ initialData }: { initialData: WorldSnapshot }) {
   const agent = data.agents.find(a => a.id === selected) || data.agents[0]
   const state = stale && agent.state !== 'unconnected' ? 'unknown' : agent.state
   const active = data.agents.filter(a => a.state === 'working').length
+  const exceptions = producerExceptions(data)
   const attention = data.agents.filter(a => ['blocked', 'waiting', 'unknown'].includes(a.state)).length
 
   useEffect(() => {
@@ -110,6 +111,19 @@ export function WorkingWorld({ initialData }: { initialData: WorldSnapshot }) {
       <div className={styles.identity}><span className={styles.brand}>R&amp;F</span><div><p className={styles.eyebrow}>Ranger &amp; Fox / operations</p><h1>Working World</h1></div></div>
       <div className={styles.connection}><span className={stale ? styles.offlineDot : styles.liveDot} />{stale ? 'Last-known records' : 'Live records · 10s'}<small>Observed {ago(data.observedAt, clock)}</small></div>
     </header>
+    <details className={styles.exceptions}>
+      <summary>{stale ? 'Last-known' : 'Recorded'} blockers · {exceptions.length} groups</summary>
+      <p>Oldest blocked item per project and workflow. Age is since the recorded update; links open the source or Control Center.</p>
+      {data.sources.some(s => !s.available || s.truncated) && <p>Partial list: some feeds are unavailable or limited to recent items.</p>}
+      {exceptions.map(item => <a key={item.id} href={safeWorldHref(item.href) || '/control-center'}>
+        <strong>{item.project || item.title} · {item.source}</strong>
+        <span>{item.owner || 'Owner not verified'} · {ago(item.at, clock)}</span>
+        {item.source === 'sync' && <span>Last sync: {item.lastSuccess ? ago(item.lastSuccess, clock) : 'not recorded'}</span>}
+        <span>{['voice', 'sync'].includes(item.source) ? item.detail : item.source === 'people'
+          ? 'Verify outstanding service grants before retrying.' : 'Check the last receipt before retrying.'} ↗</span>
+      </a>)}
+      <Link href="/status">Integration and delivery health ↗</Link>
+    </details>
     <div className={styles.toolbar}>
       <div className={styles.summary}>{stale ? 'Signal unknown' : `${active} working · ${attention} need attention`}<span>One studio city · read-only</span></div>
       <div className={styles.camera} role="group" aria-label="City camera controls">

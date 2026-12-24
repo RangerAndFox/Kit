@@ -8,13 +8,17 @@ export function uploadFolderCard(context: FolderContext, label: string): { text:
   const active = files.filter(f => ['approved', 'uploading'].includes(f.state)).length
   const collisions = files.filter(f => f.state === 'collision').length
   const complete = files.filter(f => f.state === 'complete').length
-  const text = pending.length ? `Files were added to Dropbox — ${label}` : `Folder upload — ${label}: ${active ? 'uploading' : collisions ? 'duplicate review needed' : 'review complete'}`
+  const blocked = files.filter(f => ['needs_review', 'failed'].includes(f.state)).length
+  const text = pending.length ? `Files were added to Dropbox — ${label}` : `Folder upload — ${label}: ${blocked ? 'verification needed' : active ? 'uploading' : collisions ? 'duplicate review needed' : 'review complete'}`
   const lines = [`*${escape(label)}*`, `Files were added to <${folderDropboxUrl(folder.folder_path)}|Dropbox>.`]
   if (pending.length) {
     lines.push(`${pending.length} file${pending.length === 1 ? '' : 's'} ready for review.`)
     lines.push('Keep the filenames or batch rename them before uploading.')
   }
-  if (active || collisions || complete) lines.push(`${active} uploading · ${collisions} awaiting duplicate decision · ${complete} complete`)
+  const total = complete + active + collisions + blocked
+  if (total) lines.push(`${complete}/${total} uploaded · ${active} in progress`)
+  if (collisions) lines.push(`${collisions} awaiting a duplicate decision.`)
+  if (blocked) lines.push(`${blocked} need verification. Check Frame before retrying.`)
   const blocks: KnownBlock[] = [{ type: 'section', text: { type: 'mrkdwn', text: lines.join('\n') } }]
   if (pending.length) blocks.push({ type: 'actions', elements: [
     { type: 'button', action_id: 'kit_frame_folder_review', value: JSON.stringify({ id: folder.id, generation: folder.generation }), text: { type: 'plain_text', text: 'UPLOAD TO FRAME' }, style: 'primary' },

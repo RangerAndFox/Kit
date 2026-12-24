@@ -179,9 +179,22 @@ describe('runProjectControlSync', () => {
     assert.equal(store.advanced, null)
   })
 
+  it('does not write partial views while the Slack link is missing; recovers on repair', async () => {
+    const { deps, edits } = makeDeps()
+    const links: Record<string,string>[] = []
+    deps.sheets.readProjectSupplement = async () => ({ specs: {}, workback: [], links, deliverables: [], assignments: [] })
+    deps.store.listProjectCanvases = async () => ['overview', 'reference', 'schedule', 'notesAndFeedback'].map(type => ({canvas_type:type,canvas_id:type}) as ProjectCanvasRow)
+    deps.store.updateProjectCanvas = async () => {}
+    assert.equal((await runProjectControlSync(deps, { force: true })).errored, 1)
+    assert.deepEqual(edits, [])
+    links.push({ 'Link Type': 'Slack Channel', URL: 'https://slack.com/app_redirect?channel=CTEST' })
+    assert.equal((await runProjectControlSync(deps, { force: true })).updated, 1)
+    assert.deepEqual(edits, ['reference', 'schedule', 'C1'])
+  })
+
   it('does not publish a successful Overview timestamp if Schedule fails', async () => {
     const { deps, edits, store } = makeDeps()
-    deps.sheets.readProjectSupplement = async () => ({ specs: {}, workback: [], links: [], deliverables: [], assignments: [] })
+    deps.sheets.readProjectSupplement = async () => ({ specs: {}, workback: [], links: [{ 'Link Type': 'Slack Channel', URL: 'https://slack.com/app_redirect?channel=CTEST' }], deliverables: [], assignments: [] })
     deps.store.listProjectCanvases = async () => ['overview', 'reference', 'schedule', 'notesAndFeedback'].map(type => ({canvas_type:type,canvas_id:type}) as ProjectCanvasRow)
     deps.store.updateProjectCanvas = async () => {}
     deps.canvas.editControlCanvas = async input => { if (input.canvasId === 'schedule') throw new Error('outage'); edits.push(input.canvasId) }

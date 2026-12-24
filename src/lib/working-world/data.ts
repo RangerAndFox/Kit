@@ -8,9 +8,12 @@ type Result = { data: unknown; error: unknown }
 const LIMIT = 25
 const text = (row: Row, key: string) => typeof row[key] === 'string' ? row[key] as string : ''
 const terminal = '(complete,completed,cancelled,canceled,skipped,superseded,logged,synced,success)'
-const PROVIDER_AGENTS: Record<string, string> = { dropbox: 'delivery', frameio: 'delivery', 'dropbox-inbox': 'delivery', 'delivery-notifications': 'delivery', google: 'production', 'control-outbox': 'production', harvest: 'finance' }
+const PROVIDER_AGENTS: Record<string, string> = {
+  'voice-queue': 'archive', 'project-sync': 'production', 'briefing-receipts': 'knowledge', 'upload-routing': 'delivery',
+  dropbox: 'delivery', frameio: 'delivery', 'dropbox-inbox': 'delivery', 'delivery-notifications': 'delivery', google: 'production', 'control-outbox': 'production', harvest: 'finance' }
 interface SourceSpec { id: string; agent: string; table: string; columns: string; status: string; order: string; scope: 'workspace' | 'project' | 'member' | 'studio'; history?: boolean }
 export const WORLD_SOURCE_SPECS: readonly SourceSpec[] = [
+  { id: 'sync', agent: 'production', table: 'project_control_bindings', columns: 'id,project_id,sync_status,last_synced_at,updated_at', status: 'sync_status', order: 'updated_at', scope: 'project' },
   { id: 'runs', agent: 'kit', table: 'agent_runs', columns: 'id,run_type,status,error,started_at,completed_at', status: 'status', order: 'started_at', scope: 'workspace' },
   { id: 'run-history', agent: 'kit', table: 'agent_runs', columns: 'id,run_type,status,error,started_at,completed_at', status: 'status', order: 'started_at', scope: 'workspace', history: true },
   { id: 'uploads', agent: 'delivery', table: 'frame_upload_approvals', columns: 'id,project_id,state,source_path,detail,updated_at,slack_channel_id,slack_message_ts,collision_channel_id,collision_message_ts', status: 'state', order: 'updated_at', scope: 'workspace' },
@@ -22,7 +25,7 @@ export const WORLD_SOURCE_SPECS: readonly SourceSpec[] = [
   { id: 'hours', agent: 'finance', table: 'daily_hours_checkins', columns: 'id,status,check_in_date,error_message,updated_at,dm_channel_id,dm_ts', status: 'status', order: 'updated_at', scope: 'member' },
   { id: 'archives', agent: 'archive', table: 'archive_jobs', columns: 'id,project_id,status,error,updated_at,slack_channel_id,slack_message_ts', status: 'status', order: 'updated_at', scope: 'workspace' },
   { id: 'behance', agent: 'archive', table: 'behance_draft_jobs', columns: 'id,project_id,status,error,updated_at', status: 'status', order: 'updated_at', scope: 'workspace' },
-  { id: 'voice', agent: 'archive', table: 'elevenlabs_studio_jobs', columns: 'id,kit_project_id,project_name,status,error,updated_at,slack_channel_id,slack_thread_ts', status: 'status', order: 'updated_at', scope: 'workspace' },
+  { id: 'voice', agent: 'archive', table: 'elevenlabs_studio_jobs', columns: 'id,kit_project_id,project_name,status,error,created_at,updated_at,slack_channel_id,slack_thread_ts', status: 'status', order: 'updated_at', scope: 'workspace' },
 ]
 
 /** Explicit columns only. Never read prompts, signed URLs, credentials, rates or
@@ -46,8 +49,8 @@ export async function loadWorkingWorld(args: { workspaceId: string; workspaceNam
   }
   // Membership is scoped before reading legacy tables without workspace_id.
   const [projectResult, memberResult, studioResult] = await Promise.all([
-    db.from('projects').select('id,project_code,name').eq('workspace_id', args.workspaceId).order('id').limit(1001).abortSignal(AbortSignal.timeout(6000)),
-    db.from('team_members').select('slack_user_id').eq('workspace_id', args.workspaceId).limit(1001).abortSignal(AbortSignal.timeout(6000)),
+    db.from('projects').select('id,project_code,name,project_manager_slack_id').eq('workspace_id', args.workspaceId).order('id').limit(1001).abortSignal(AbortSignal.timeout(6000)),
+    db.from('team_members').select('slack_user_id,name').eq('workspace_id', args.workspaceId).limit(1001).abortSignal(AbortSignal.timeout(6000)),
     db.from('workspaces').select('id,slack_team_id').limit(2).abortSignal(AbortSignal.timeout(6000)),
   ])
   const projects = !projectResult.error && Array.isArray(projectResult.data) ? projectResult.data as Row[] : null
@@ -56,10 +59,12 @@ export async function loadWorkingWorld(args: { workspaceId: string; workspaceNam
   const memberScopeReady = !!members && members.length <= 1000
   const projectIds = projectScopeReady ? projects.map(p => text(p, 'id')).filter(Boolean) : []
   const memberIds = memberScopeReady ? members.map(m => text(m, 'slack_user_id')).filter(Boolean) : []
+  const names = new Map((members || []).filter(m => text(m, 'slack_user_id')).map(m => [text(m, 'slack_user_id'), safeDetail(text(m, 'name'))]))
+  const owners = new Map((projects || []).map(p => [text(p, 'id'), names.get(text(p, 'project_manager_slack_id'))]))
   const projectMap = new Map((projects || []).map(p => [text(p, 'id'), `${text(p, 'project_code')} — ${text(p, 'name')}`]))
   const soleStudio = !studioResult.error && studioResult.data?.length === 1 && studioResult.data[0].id === args.workspaceId
   const slackTeam = studioResult.data?.find(row => row.id === args.workspaceId)?.slack_team_id
-  const healthPromise = soleStudio ? read('health', db.from('system_health').select('key,status,detail,checked_at').in('key', Object.keys(PROVIDER_AGENTS)).order('key').limit(8).abortSignal(AbortSignal.timeout(6000))) : Promise.resolve([] as Row[])
+  const healthPromise = soleStudio ? read('health', db.from('system_health').select('key,status,detail,checked_at').in('key', Object.keys(PROVIDER_AGENTS)).order('key').limit(Object.keys(PROVIDER_AGENTS).length).abortSignal(AbortSignal.timeout(6000))) : Promise.resolve([] as Row[])
   const results = await Promise.all(WORLD_SOURCE_SPECS.map(async spec => {
     if ((spec.scope === 'project' && !projectScopeReady) || (spec.scope === 'member' && !memberScopeReady)) {
       sources.push({ id: spec.id, available: false, checkedAt: observedAt, truncated: false }); return { spec, rows: [] as Row[] }
@@ -89,7 +94,10 @@ export async function loadWorkingWorld(args: { workspaceId: string; workspaceNam
       detail = failures.length ? failures.map(s => `${s}: ${text(row, `${s}_error`) || 'manual handoff needed'}`).join('; ') : 'Service invites are pending.'
     }
     const at = text(row, 'updated_at') || text(row, 'completed_at') || text(row, 'started_at') || null
-    const state = recordedState(status, at, now)
+    const overdue = spec.id === 'voice' && status === 'queued' && now - Date.parse(text(row, 'created_at')) > 30 * 60_000
+    const state = overdue || (spec.id === 'sync' && status === 'orphaned') ? 'blocked' : recordedState(status, at, now)
+    if (overdue) detail = 'Review voice backlog and browser sign-in before resuming.'
+    if (spec.id === 'sync') detail = 'Verify the project row and Slack link before refreshing.'
     const agentId = spec.table === 'agent_runs' && /knowledge|brain|scavenge|transcript/i.test(text(row, 'run_type')) ? 'knowledge' : spec.agent
     const filename = text(row, 'source_path').split('/').pop()
     const title = filename || (spec.id === 'people' ? `Access: ${text(row, 'artist_name') || 'artist'}` : text(row, 'project_name')) || (spec.table === 'agent_runs' ? text(row, 'run_type') : spec.id.replaceAll('-', ' '))
@@ -99,7 +107,8 @@ export async function loadWorkingWorld(args: { workspaceId: string; workspaceNam
     const id = `${spec.table}:${text(row, 'id')}`
     if (!tasks.has(id)) tasks.set(id, { id, agentId, title: safeDetail(title).slice(0, 160), state, recordedStatus: status,
       detail: safeDetail(detail || (state === 'unknown' ? 'The job status or progress timestamp is not current enough to confirm activity.' : `Recorded status: ${status}.`)),
-      at, href, project: projectMap.get(projectId) || null, source: spec.id })
+      owner: owners.get(projectId) || null, lastSuccess: text(row, 'last_synced_at') || null,
+      at: overdue ? text(row, 'created_at') : at, href, project: projectMap.get(projectId) || null, source: spec.id })
   }
   // Existing health/cron tables describe a single studio. Never expose them to
   // an arbitrary workspace after the first multi-tenant configuration appears.
@@ -117,6 +126,6 @@ export async function loadWorkingWorld(args: { workspaceId: string; workspaceNam
   if (sources.find(s => s.id === 'health')?.available) for (const [key, agentId] of Object.entries(PROVIDER_AGENTS)) {
     if (!healthRows.some(row => row.key === key)) health.push({ agentId, state: 'unknown', detail: `${key}: no provider health evidence is recorded.`, at: null })
   }
-  if (!sources.find(s => s.id === 'health')?.available) for (const agentId of ['delivery', 'production', 'finance']) health.push({ agentId, state: 'unknown', detail: 'Provider health feed unavailable.', at: null })
+  if (!sources.find(s => s.id === 'health')?.available) for (const agentId of new Set(Object.values(PROVIDER_AGENTS))) health.push({ agentId, state: 'unknown', detail: 'Provider health feed unavailable.', at: null })
   return buildWorldSnapshot({ workspaceName: args.workspaceName, observedAt, tasks: [...tasks.values()], sources, health })
 }

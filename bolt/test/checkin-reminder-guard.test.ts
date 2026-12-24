@@ -1,9 +1,10 @@
 import type { App } from '@slack/bolt'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ from: vi.fn(), rpc: vi.fn(), createTimeEntry: vi.fn() }))
+const mocks = vi.hoisted(() => ({ list: vi.fn(), off: vi.fn(), from: vi.fn(), rpc: vi.fn(), createTimeEntry: vi.fn() }))
 vi.mock('../../src/lib/supabase/admin', () => ({ createAdminClient: () => mocks }))
-vi.mock('../../src/lib/harvest/client', () => ({ createTimeEntry: mocks.createTimeEntry, getDefaultTask: vi.fn() }))
+vi.mock('../../src/lib/staff/time-off', () => ({ isOnTimeOff: mocks.off }))
+vi.mock('../../src/lib/harvest/client', () => ({ listTimeEntriesForUser: mocks.list, createTimeEntry: mocks.createTimeEntry, getDefaultTask: vi.fn() }))
 import { nudgePendingCheckins } from '../src/checkins/daily-hours'
 import { handleCheckinConfirm } from '../src/checkins/confirm'
 
@@ -15,6 +16,19 @@ describe('live nudge and confirmation ownership guards', () => {
   const postMessage = vi.fn()
   const app = { client: { chat: { postMessage } } } as unknown as App
   beforeEach(() => { vi.clearAllMocks() })
+  it.each([true, false])('does not nudge an unanswered prompt with PTO or direct time (PTO: %s)', async off => {
+    mocks.from.mockReturnValueOnce({ select: () => ({ gte: () => ({ in: async () => ({
+      data: [{ ...row, staff_id: 'S', status: 'sent', parsed_entries: [] }], error: null,
+    }) }) }) })
+    const staff = { select: () => staff, eq: () => staff, maybeSingle: async () => ({ data: { harvest_user_id: 7 } }) }
+    mocks.from.mockReturnValueOnce(staff)
+    mocks.off.mockResolvedValue(off)
+    mocks.list.mockResolvedValue([{ hours: 1, spent_date: row.check_in_date }])
+    mocks.rpc.mockResolvedValue({ data: true })
+    expect(await nudgePendingCheckins(app)).toEqual({ nudged: 0 })
+    expect(mocks.list).toHaveBeenCalledTimes(off ? 0 : 1)
+    expect(postMessage).not.toHaveBeenCalled()
+  })
   it.each([false, null])('does not nudge a stale copy when ownership is %s', async data => {
     mocks.from.mockReturnValue({ select: () => ({ gte: () => ({ in: async () => ({ data: [row], error: null }) }) }) })
     mocks.rpc.mockResolvedValue({ data, error: null })

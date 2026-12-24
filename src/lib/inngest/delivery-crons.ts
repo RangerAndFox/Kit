@@ -5,11 +5,11 @@
  *                           posts a Slack notification with a "Pick Profile"
  *                           prompt for each newly-stable file.
  *
- *   deliveryJobNotifier   — every minute, finds render_jobs that transitioned to
+ *   deliveryJobNotifier   — every 3 minutes, finds render_jobs that transitioned to
  *                           complete/failed since the last poll and posts a
  *                           Slack notification (or edits the prior one).
  *
- *   deliveryStaleSweep    — every 60s, resets jobs whose worker has gone stale.
+ *   deliveryStaleSweep    — every 5 minutes, resets jobs whose worker has gone stale.
  *
  * All three skip silently when their dependencies aren't met (no Dropbox token,
  * no Slack token, etc.).
@@ -226,7 +226,7 @@ export const deliveryJobNotifier = inngest.createFunction(
     name: 'Delivery — Notify Slack on job state changes',
     retries: 1,
     concurrency: { limit: 1 },
-    triggers: [{ cron: '*/1 * * * *' }],
+    triggers: [{ cron: '*/3 * * * *' }],
   },
   async ({ step }) => {
     const sb = createAdminClient()
@@ -320,7 +320,7 @@ export const deliveryStaleSweep = inngest.createFunction(
     id: 'delivery-stale-sweep',
     name: 'Delivery — Reset jobs from stale workers',
     retries: 0,
-    triggers: [{ cron: '*/1 * * * *' }],
+    triggers: [{ cron: '*/5 * * * *' }],
   },
   async () => {
     const reset = await resetStaleJobs(60)

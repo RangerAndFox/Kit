@@ -31,7 +31,16 @@
  */
 
 import { createAdminClient } from '@/lib/supabase/admin'
-import { resolvePersonalBriefingChannel } from './briefing-channel'
+export function verifiedBriefingDm(user: string, channel?: { id?: string; user?: string; is_im?: boolean }): string {
+  if (!channel?.is_im || !channel.id || !/^D[A-Z0-9]+$/.test(channel.id) || channel.user !== user) {
+    throw new Error('briefing_dm_not_verified')
+  }
+  return channel.id
+}
+
+export function briefingDue(start: string, now = Date.now()): boolean {
+  return Date.parse(start) > now
+}
 import type { BriefingRecipient } from './briefing-composer'
 
 const SLACK_API = 'https://slack.com/api'
@@ -151,7 +160,7 @@ async function postBriefingMessage(opts: {
  *   - found      → the message is in Slack; mark sent.
  *   - absent     → we successfully searched recent history and it is NOT there;
  *                  the earlier post did not land — eligible to (re)post.
- *   - unavailable→ we could NOT determine the state (missing groups:history
+ *   - unavailable→ we could NOT determine the state (missing im:history
  *                  scope, API error, or the history call timed out). We must
  *                  NOT repost — a repost after an ambiguous send can duplicate.
  */
@@ -163,7 +172,7 @@ export type ReconcileResult =
 /**
  * Look for an already-posted message for this delivery in the recipient's
  * private channel via conversations.history + message metadata. Requires the
- * `groups:history` bot scope (private channels). Bounded paging over the recent
+ * `im:history` bot scope (private channels). Bounded paging over the recent
  * window (reconciliation runs seconds/minutes after the ambiguous post, so the
  * message is near the top). Never returns `absent` on an error — an error is
  * `unavailable`, which the caller treats as "do not repost".
@@ -344,12 +353,11 @@ export function makeDefaultDeps(token: string): DeliveryDeps {
       ensureDeliveryRow({ meetingBriefingId, recipient }),
     claim: (id) => claimDelivery({ id }),
     mark: (id, patch) => markDelivery(id, patch),
-    resolveChannel: (recipient) =>
-      resolvePersonalBriefingChannel({
-        slackUserId: recipient.slack_user_id,
-        fullName: recipient.name,
-        token,
-      }),
+    resolveChannel: async ({ slack_user_id: user }) => {
+      if (!/^[UW][A-Z0-9]+$/.test(user)) throw new Error('invalid_briefing_recipient')
+      const { json } = await slackCall('conversations.open', token, { users: user, return_im: true })
+      return verifiedBriefingDm(user, json.ok ? json.channel : undefined)
+    },
     reconcile: (channelId, deliveryId) => reconcileDelivery({ token, channelId, deliveryId }),
     post: (channel, text, deliveryId) => postBriefingMessage({ token, channel, text, deliveryId }),
   }
@@ -374,6 +382,7 @@ export async function deliverBriefingToRecipient(
     meetingBriefingId: string
     recipient: BriefingRecipient
     text: string
+    startsAt?: string
   },
   deps: DeliveryDeps = makeDefaultDeps(opts.token),
 ): Promise<DeliveryOutcome> {
@@ -390,8 +399,16 @@ export async function deliverBriefingToRecipient(
   const won = await deps.claim(row.id)
   if (!won) return { status: 'locked' }
 
-  // Resolve the private per-person channel (needed for reconcile AND post).
-  const channel = await deps.resolveChannel(recipient)
+  // Never move an uncertain delivery from a legacy channel into a new DM.
+  let channel: string
+  try {
+    channel = await deps.resolveChannel(recipient)
+    if (row.slack_channel_id && row.slack_channel_id !== channel) throw new Error('destination_changed')
+  } catch {
+    const ambiguous = shouldReconcile(prevStatus) || !!row.slack_channel_id
+    await deps.mark(row.id, { status: ambiguous ? 'unconfirmed' : 'failed', error: 'briefing_route_unverified' })
+    throw new Error('briefing_route_unverified')
+  }
 
   // If a prior attempt might have posted, we MUST reconcile before posting —
   // this is a safety boundary, not an optimization.
@@ -399,7 +416,7 @@ export async function deliverBriefingToRecipient(
   //   absent      → confirmed not delivered; fall through and (re)post.
   //   unavailable → we cannot prove the state; NEVER repost. Stay 'unconfirmed'
   //                 and surface an operational error for an operator to resolve
-  //                 (e.g. grant the groups:history scope, then it self-heals).
+  //                 (e.g. grant the im:history scope, then it self-heals).
   if (shouldReconcile(prevStatus) || row.slack_channel_id) {
     const rec = await deps.reconcile(channel, row.id)
     if (rec.outcome === 'found') {
@@ -414,12 +431,16 @@ export async function deliverBriefingToRecipient(
       })
       throw new Error(
         `briefing delivery unconfirmed and unreconcilable for ${recipient.slack_user_id} ` +
-          `(needs groups:history scope or Slack recovered): ${rec.error}`,
+          `(needs im:history scope or Slack recovered): ${rec.error}`,
       )
     }
     // rec.outcome === 'absent' → safe to (re)post below.
   }
 
+  if (opts.startsAt !== undefined && !briefingDue(opts.startsAt)) {
+    await deps.mark(row.id, { status: 'failed', error: 'briefing_expired' })
+    throw new Error('briefing_expired')
+  }
   await deps.mark(row.id, { status: 'posting', slack_channel_id: channel })
   const outcome = await deps.post(channel, text, row.id)
 

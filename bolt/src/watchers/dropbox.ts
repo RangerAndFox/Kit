@@ -612,13 +612,12 @@ async function notifyProjectShare(
   }
 
   const blocks: any[] = [{ type: 'section', text: { type: 'mrkdwn', text } }]
-  if (progression?.eventId) {
-    blocks.push({ type: 'section', text: { type: 'mrkdwn', text: progression.milestone
-      ? `Kit matched this folder to *${progression.milestone}* (${progression.confidence}). Advance the live workback?`
-      : 'Kit could not confidently match this folder to a workback milestone. The folder-level latest-share link was updated; review the schedule manually.' } })
-    if (progression.milestone) blocks.push({ type: 'actions', elements: [
-      { type: 'button', action_id: 'kit_project_share_advance', style: 'primary', text: { type: 'plain_text', text: 'Yes, advance workback' }, value: progression.eventId },
-      { type: 'button', action_id: 'kit_project_share_dismiss', text: { type: 'plain_text', text: 'No, keep current milestone' }, value: progression.eventId },
+  // Last Share is still recorded; schedule changes are opt-in, never automatic.
+  if (progression?.eventId && progression.milestone && process.env.KIT_SHARE_MILESTONE_PROMPTS === 'true') {
+    blocks.push({ type: 'section', text: { type: 'mrkdwn', text: `Advance the workback to *${progression.milestone}*?` } })
+    blocks.push({ type: 'actions', elements: [
+      { type: 'button', action_id: 'kit_project_share_advance', text: { type: 'plain_text', text: 'Advance workback' }, value: progression.eventId },
+      { type: 'button', action_id: 'kit_project_share_dismiss', text: { type: 'plain_text', text: 'Keep current milestone' }, value: progression.eventId },
     ] })
   }
 

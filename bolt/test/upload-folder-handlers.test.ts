@@ -19,7 +19,7 @@ beforeEach(()=>{
   mocks.from.mockImplementation((table:string)=>{
     const q={select:()=>q,eq:()=>q,single:async()=>({data:table==='frame_upload_folder_reviews'?context.folder:{id:'workspace'},error:null})};return q
   })
-  const register=(id:unknown,fn:unknown)=>{if(typeof id==='string')handlers.set(id,fn as (p:Record<string,unknown>)=>Promise<void>);else if(id instanceof RegExp)handlers.set('folder_action',fn as (p:Record<string,unknown>)=>Promise<void>)}
+  const register=(id:unknown,fn:unknown)=>{if(typeof id==='string')handlers.set(id,fn as (p:Record<string,unknown>)=>Promise<void>);else if(id instanceof RegExp)handlers.set(id.source.includes('page_')?'page':'folder_action',fn as (p:Record<string,unknown>)=>Promise<void>)}
   registerUploadFolderHandlers({action:register,view:register,client} as unknown as App)
 })
 const edits={prefix:'Client_',suffix:'_Final',find:'captions',replacement:'CC'}
@@ -32,6 +32,16 @@ it('a failed modal open reports the error privately rather than silently doing n
   expect(ack).toHaveBeenCalledOnce()
   expect(client.chat.postMessage).toHaveBeenCalledWith(expect.objectContaining({channel:'UPRODUCER',text:expect.stringContaining('trigger expired')}))
   expect(mocks.rpc).not.toHaveBeenCalled()
+})
+it.each([101,216])('keeps one decision for %i files across preview pages',async n=>{
+  context.files=Array.from({length:n},(_,i)=>({id:'id'+i,state:'awaiting',source_path:'web/captions'+i+'.vtt'} as UploadApproval))
+  await handlers.get('page')!({ack:vi.fn(),body:{team:{id:'TTEAM'},user:{id:'UPRODUCER'},view:{id:'view',hash:'hash',callback_id:'kit_frame_folder_preview',private_metadata:JSON.stringify(input),state:state()}},action:{value:'1'},client})
+  expect(JSON.stringify(client.views.update.mock.calls[0][0].view)).toContain('Files 21–40 of '+n)
+  expect(mocks.rpc).not.toHaveBeenCalled()
+  await confirm({page:1})
+  expect(mocks.rpc).toHaveBeenCalledOnce()
+  expect(mocks.rpc.mock.calls[0][1].p_names).toHaveLength(n)
+  expect(mocks.source).toHaveBeenCalledTimes(n)
 })
 async function confirm(extra:Record<string,unknown>={}) {
   await handlers.get('kit_frame_folder_confirm')!({ack:vi.fn(),body:{team:{id:'TTEAM'},user:{id:'UPRODUCER'}},view:{id:'view',private_metadata:JSON.stringify({...input,...extra})},client})
@@ -65,11 +75,12 @@ it('a losing concurrent confirmation does not refresh or claim success',async()=
   expect(mocks.sync).not.toHaveBeenCalled()
   expect(JSON.stringify(client.views.update.mock.calls)).toContain('Another reviewer decided this folder')
 })
-it('the editor previews all 100 filenames and uses changes only for the display until confirmation',async()=>{
+it('the editor pages through all 100 filenames and uses changes only for the display until confirmation',async()=>{
   context.files=Array.from({length:100},(_,i)=>({id:`id${i}`,state:'awaiting',source_path:`web/captions${i}.vtt`} as UploadApproval))
   const modal=folderReviewModal(context,edits)
   const blocks=JSON.stringify(modal.blocks)
-  expect(blocks).toContain('captions99.vtt')
+  expect(blocks).not.toContain('captions99.vtt')
+  expect(JSON.stringify(folderReviewModal(context,edits,4).blocks)).toContain('captions99.vtt')
   expect(blocks).toContain('"bold":true')
   expect(blocks).toContain('green_circle')
   expect(modal.blocks.filter(block=>block.type==='input')).toHaveLength(4)

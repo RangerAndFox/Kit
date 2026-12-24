@@ -295,6 +295,12 @@ export async function runProjectControlSync(
           continue
         }
 
+        // All four views depend on the channel for editable Notes. Re-read
+        // Links each pass, but never rewrite the other views while it is missing.
+        if (extra && deps.store.listProjectCanvases && deps.store.updateProjectCanvas && !refreshChannel) {
+          throw new Error('notesAndFeedback_canvas_channel_unresolved')
+        }
+
         const projectNumber = row['Project Number']?.display || 'Project'
         const title = controlCanvasTitle(projectNumber)
         let refreshUrl = b.refresh_message_url
