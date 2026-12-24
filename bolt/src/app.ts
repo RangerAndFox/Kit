@@ -32,6 +32,7 @@ import {
   reconcilePendingProjectShares,
 } from './watchers/dropbox'
 import cron from 'node-cron'
+import { studioClosed } from '../../src/lib/time/studio-closure'
 import { stampCronAttempt, stampCronSuccess, registerRailwayCronSchedules } from './cron-heartbeat'
 import { sweepDailyReminders } from './checkins/reminder-delivery'
 import { nudgePendingCheckins } from './checkins/daily-hours'
@@ -162,6 +163,7 @@ void registerRailwayCronSchedules()
 // Reconcile studio-machine Behance draft results back into the private
 // producer DM. The worker never needs a Slack token.
 cron.schedule('* * * * *', () => {
+  if (studioClosed()) return
   void stampCronAttempt('behance-elevenlabs-sync')
   // Promise.all (no inner catch): a real infra failure in either reconcile
   // rejects here and skips the success stamp, so the heartbeat can't lie.
@@ -207,7 +209,7 @@ cron.schedule('17 4 * * *', () => {
 // two minutes until Last Share is synced and the producer prompt is delivered.
 let projectShareRecoveryRunning = false
 const runProjectShareRecovery = () => {
-  if (projectShareRecoveryRunning) return
+  if (studioClosed() || projectShareRecoveryRunning) return
   projectShareRecoveryRunning = true
   void stampCronAttempt('project-share-recovery')
   reconcilePendingProjectShares(app)
@@ -231,7 +233,7 @@ const runDropboxInboxSweep = () => {
   void stampCronAttempt('dropbox-inbox-sweep')
   processDropboxNotification(app)
     .then(() => drainDropboxInbox(app))
-    .then(async (result) => { await syncUploadApprovalNotices(app); return result })
+    .then(async (result) => { if (!studioClosed()) await syncUploadApprovalNotices(app); return result })
     .then((result) => {
       if (result.claimed || result.failed) console.log('[dropbox-inbox-sweep]', result)
       return stampCronSuccess('dropbox-inbox-sweep')
@@ -458,6 +460,7 @@ const CHECKIN_TZ = process.env.CHECKIN_TIMEZONE || 'America/Los_Angeles'
 cron.schedule(
   '0 * * * 1-5',
   () => {
+    if (studioClosed()) return
     void stampCronAttempt('daily-hours-reminder')
     sweepDailyReminders(app)
       .then(() => stampCronSuccess('daily-hours-reminder'))
@@ -472,6 +475,7 @@ cron.schedule(
 // path. One-minute cadence keeps the fallback responsive without broad channel
 // scanning; concurrent live delivery is safe because only one claim can win.
 cron.schedule('* * * * *', () => {
+  if (studioClosed()) return
   void stampCronAttempt('missed-checkin-reply-recovery')
   recoverMissedCheckinReplies(app)
     .then(() => stampCronSuccess('missed-checkin-reply-recovery'))
@@ -490,6 +494,7 @@ cron.schedule('* * * * *', () => {
 cron.schedule(
   '0 9 * * 1-5',
   () => {
+    if (studioClosed()) return
     void stampCronAttempt('pending-checkin-nudge')
     nudgePendingCheckins(app)
       .then(() => stampCronSuccess('pending-checkin-nudge'))
@@ -507,6 +512,7 @@ cron.schedule(
 cron.schedule(
   '0 9 * * 1-5',
   () => {
+    if (studioClosed()) return
     void stampCronAttempt('missing-time-scan')
     scanMissingTime(app)
       .then(() => stampCronSuccess('missing-time-scan'))
@@ -526,7 +532,7 @@ cron.schedule(
 cron.schedule(
   '15 * * * 1-5',
   () => {
-    if (process.env.KIT_BRAIN_SCAVENGER_ENABLED !== 'true') return
+    if (studioClosed() || process.env.KIT_BRAIN_SCAVENGER_ENABLED !== 'true') return
     const workspaceId = process.env.KIT_DEFAULT_WORKSPACE_ID
     if (!workspaceId) return
     dispatchAllPendingApprovals({ app, workspaceId })
@@ -544,6 +550,7 @@ cron.schedule(
 cron.schedule(
   '* * * * *',
   () => {
+    if (studioClosed()) return
     void stampCronAttempt('ae-render-notify')
     import('../../src/lib/delivery/ae-notify')
       .then(({ notifyAeRenderCompletions }) => notifyAeRenderCompletions(app.client))
@@ -565,7 +572,7 @@ cron.schedule(
 cron.schedule(
   '0 9 * * 5',
   () => {
-    if (!process.env.KIT_TEAM_CHANNEL_ID) return
+    if (studioClosed() || !process.env.KIT_TEAM_CHANNEL_ID) return
     import('./memes/timesheet-meme')
       .then(async ({ postWeeklyTimesheetMeme, weekIndexFromMs }) => {
         const { cultureIsActive } = await import('./culture/runner')
@@ -593,7 +600,7 @@ cron.schedule(
     // feature flag (the update flow runs regardless), and the sweep internally
     // gates create-recovery behind PROJECT_CONTROL_CREATION_ENABLED / workbook
     // config after doing update recovery.
-    if (recoverySweepRunning) return
+    if (studioClosed() || recoverySweepRunning) return
     recoverySweepRunning = true
     void stampCronAttempt('project-control-recovery')
     Promise.resolve(runProjectControlRecoverySweep())
@@ -616,7 +623,7 @@ cron.schedule(
 cron.schedule(
   '0 9 * * 1-5',
   () => {
-    if (!process.env.KIT_TEAM_CHANNEL_ID) return
+    if (studioClosed() || !process.env.KIT_TEAM_CHANNEL_ID) return
     void stampCronAttempt('daily-celebrations')
     import('./celebrations/celebrations')
       .then(({ runDailyCelebrations }) => runDailyCelebrations(app))
@@ -634,7 +641,7 @@ cron.schedule(
 // This is the sole scheduled owner; the web dashboard only edits configuration.
 let cultureTickRunning = false
 cron.schedule('* * * * 1-5', async () => {
-  if (cultureTickRunning) return
+  if (studioClosed() || cultureTickRunning) return
   cultureTickRunning = true
   try {
     const { runCultureTick } = await import('./culture/runner')

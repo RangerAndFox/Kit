@@ -20,6 +20,8 @@ export interface WorldTask {
   at: string | null
   href: string | null
   project: string | null
+  owner?: string | null
+  lastSuccess?: string | null
   source: string
 }
 export interface WorldSource {

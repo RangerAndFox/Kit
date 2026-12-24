@@ -5,16 +5,17 @@
  *                           posts a Slack notification with a "Pick Profile"
  *                           prompt for each newly-stable file.
  *
- *   deliveryJobNotifier   — every minute, finds render_jobs that transitioned to
+ *   deliveryJobNotifier   — every 3 minutes, finds render_jobs that transitioned to
  *                           complete/failed since the last poll and posts a
  *                           Slack notification (or edits the prior one).
  *
- *   deliveryStaleSweep    — every 60s, resets jobs whose worker has gone stale.
+ *   deliveryStaleSweep    — every 5 minutes, resets jobs whose worker has gone stale.
  *
  * All three skip silently when their dependencies aren't met (no Dropbox token,
  * no Slack token, etc.).
  */
 
+import { studioClosed } from '../time/studio-closure'
 import { inngest } from './client'
 import { createAdminClient } from '../supabase/admin'
 import { scanDeliveryQueue, markFileNotified, resolveDeliveryChannel } from '../delivery/dropbox-watcher'
@@ -71,6 +72,7 @@ export const deliveryDropboxScan = inngest.createFunction(
     triggers: [{ cron: '*/1 * * * *' }], // every minute (Inngest min granularity)
   },
   async ({ step, logger }) => {
+    if (studioClosed()) return { skipped: 'studio-closed' }
     await step.run('heartbeat', async () => {
       try { await recordCronAttempt('delivery-dropbox-scan') } catch {}
       return true
@@ -199,6 +201,7 @@ export const deliverySpecsScan = inngest.createFunction(
     triggers: [{ cron: '*/1 * * * *' }],
   },
   async ({ step }) => {
+    if (studioClosed()) return { skipped: 'studio-closed' }
     await step.run('heartbeat', async () => {
       try { await recordCronAttempt('delivery-specs-scan') } catch {}
       return true
@@ -226,9 +229,10 @@ export const deliveryJobNotifier = inngest.createFunction(
     name: 'Delivery — Notify Slack on job state changes',
     retries: 1,
     concurrency: { limit: 1 },
-    triggers: [{ cron: '*/1 * * * *' }],
+    triggers: [{ cron: '*/3 * * * *' }],
   },
   async ({ step }) => {
+    if (studioClosed()) return { skipped: 'studio-closed' }
     const sb = createAdminClient()
     // Filter acknowledged terminal states BEFORE limiting, so old completions
     // cannot starve new jobs. Oldest candidates get serviced first.
@@ -320,7 +324,7 @@ export const deliveryStaleSweep = inngest.createFunction(
     id: 'delivery-stale-sweep',
     name: 'Delivery — Reset jobs from stale workers',
     retries: 0,
-    triggers: [{ cron: '*/1 * * * *' }],
+    triggers: [{ cron: '*/5 * * * *' }],
   },
   async () => {
     const reset = await resetStaleJobs(60)

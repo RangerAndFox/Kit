@@ -24,7 +24,7 @@ export function folderDropboxUrl(path: string): string {
 export type BatchRename = { prefix: string; suffix: string; find: string; replacement: string }
 export const emptyBatchRename = (): BatchRename => ({ prefix: '', suffix: '', find: '', replacement: '' })
 export const MAX_BATCH_RENAME_FIELD = 120
-export const MAX_FOLDER_REVIEW_FILES = 100
+export const MAX_FOLDER_REVIEW_FILES = 500
 export type RenamePart = { text: string; changed?: true }
 export type RenamePreview = { rows: Array<FolderName & { original: string; parts: RenamePart[] }>; error?: string }
 
@@ -40,7 +40,8 @@ function originalName(row: UploadApproval): string {
 /** Plan changes only for the currently awaiting manifest, not arbitrary files on Dropbox. */
 export function previewBatchRename(context: FolderContext, edit: BatchRename): RenamePreview {
   const pending = context.files.filter(f => f.state === 'awaiting').sort((a, b) => a.source_path.localeCompare(b.source_path) || a.id.localeCompare(b.id))
-  if (!pending.length || pending.length > MAX_FOLDER_REVIEW_FILES) return { rows: [], error: 'This folder changed or exceeds the 100-file review limit. Reopen its latest card.' }
+  if (!pending.length) return { rows: [], error: 'This folder changed. Reopen its latest card.' }
+  if (pending.length > MAX_FOLDER_REVIEW_FILES) return { rows: [], error: 'Split this folder into batches of 500 files or fewer before review.' }
   if (Object.values(edit).some(value => typeof value !== 'string' || value.length > MAX_BATCH_RENAME_FIELD)) return { rows: [], error: 'Each edit must be 120 characters or fewer.' }
   let error = !edit.find && edit.replacement ? 'Enter the text to replace first.' : undefined
   const targets = new Set<string>()

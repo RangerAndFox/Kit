@@ -1,3 +1,5 @@
+import { closedWorkDate } from '../time/studio-closure'
+
 const ymdDate = (value: string) => new Date(`${value}T12:00:00Z`)
 const toYmd = (date: Date) => date.toISOString().slice(0, 10)
 const ymdAddDays = (value: string, days: number) => toYmd(new Date(ymdDate(value).getTime() + days * 86400000))
@@ -53,6 +55,7 @@ export function studioHolidays(year: number): Set<string> {
 
 /** True when the date is a studio holiday (computed US set + env overrides). */
 export function isStudioHoliday(ymd: string): boolean {
+  if (closedWorkDate(ymd)) return true
   const year = Number(ymd.slice(0, 4))
   if (studioHolidays(year).has(ymd)) return true
   const extra = (process.env.STUDIO_HOLIDAYS || '')

@@ -10,7 +10,7 @@ import { folderNamePreview } from './upload-folder-card'
 import { syncUploadFolderNotices } from './upload-folder-notices'
 import { uploadReviewDiagnostic } from './upload-review-diagnostics'
 
-type Input = { id: string; generation: number; form?: 'batch'; edits?: BatchRename; cancel?: boolean }
+type Input = { id: string; generation: number; form?: 'batch'; page?: number; edits?: BatchRename; cancel?: boolean }
 const simpleView = (title: string, text: string): ModalView => ({ type: 'modal', title: { type: 'plain_text', text: title }, close: { type: 'plain_text', text: 'Close' }, blocks: [{ type: 'section', text: { type: 'plain_text', text } }] })
 const fields = [
   ['prefix', 'Prefix', 'e.g. R&F_Microsoft_'],
@@ -42,10 +42,25 @@ async function authorized(input: Input, team: string, user: string): Promise<Fol
   }
   return context
 }
-export function folderReviewModal(context: FolderContext, edits = emptyBatchRename()): ModalView {
+function pageBlocks(preview: ReturnType<typeof previewBatchRename>, page: number): ModalView['blocks'] {
+  const size = 20
+  const total = preview.rows.length
+  if (total <= size) return folderNamePreview(preview)
+  const start = size * page
+  const nav = [
+    ...(start ? [{ text: 'Previous', page: page - 1 }] : []),
+    ...(start + size < total ? [{ text: 'Next', page: page + 1 }] : []),
+  ]
+  return [
+    { type: 'section', text: { type: 'plain_text', text: `Files ${start + 1}–${Math.min(start + size, total)} of ${total}. Changes and approval apply to all ${total} files.` } },
+    ...folderNamePreview({ ...preview, rows: preview.rows.slice(start, start + size) }),
+    { type: 'actions', elements: nav.map(n => ({ type: 'button' as const, action_id: 'kit_frame_folder_page_' + n.text.toLowerCase(), text: { type: 'plain_text' as const, text: n.text }, value: String(n.page) })) },
+  ]
+}
+export function folderReviewModal(context: FolderContext, edits = emptyBatchRename(), page = 0): ModalView {
   const preview = previewBatchRename(context, edits)
   return {
-    type: 'modal', callback_id: 'kit_frame_folder_preview', private_metadata: JSON.stringify({ id: context.folder.id, generation: context.folder.generation, form: 'batch' }),
+    type: 'modal', callback_id: 'kit_frame_folder_preview', private_metadata: JSON.stringify({ id: context.folder.id, generation: context.folder.generation, form: 'batch', page }),
     title: { type: 'plain_text', text: 'Upload folder to Frame' }, submit: { type: 'plain_text', text: 'Continue' }, close: { type: 'plain_text', text: 'Cancel' },
     blocks: [
       { type: 'section', text: { type: 'plain_text', text: 'Batch rename these files, or leave everything blank to keep their names. File extensions stay the same.' } },
@@ -58,7 +73,7 @@ export function folderReviewModal(context: FolderContext, edits = emptyBatchRena
           ...(edits[key] && edits[key].length <= MAX_BATCH_RENAME_FIELD ? { initial_value: edits[key] } : {}) },
       })),
       { type: 'section', text: { type: 'plain_text', text: `Filename preview · ${preview.rows.length} files · 🟢 changed` } },
-      ...folderNamePreview(preview),
+      ...pageBlocks(preview, page),
     ],
   }
 }
@@ -66,7 +81,7 @@ function confirmation(context: FolderContext, input: Input): ModalView {
   const view = simpleView(input.cancel ? 'Cancel folder upload' : 'Confirm folder upload', input.cancel
     ? `Cancel the ${context.files.filter(f => f.state === 'awaiting').length} pending files? Dropbox and Frame stay unchanged. Already-uploaded files are retained.`
     : `To Frame: ${context.folder.folder_path.replace('/09_outgoing/', '/03_Outgoing/')}\n\nConfirm only when these files have finished rendering. Matching Frame filenames will ask you to Replace, Keep both, or Skip.`)
-  const preview = input.cancel ? [] : folderNamePreview(previewBatchRename(context, requireEdits(input)))
+  const preview = input.cancel ? [] : pageBlocks(previewBatchRename(context, requireEdits(input)), input.page ?? 0)
   return { ...view, callback_id: 'kit_frame_folder_confirm', private_metadata: JSON.stringify(input), submit: { type: 'plain_text', text: input.cancel ? 'CANCEL UPLOAD' : 'Confirm upload' },
     blocks: [...view.blocks, ...preview, ...(!input.cancel ? [{ type: 'actions' as const, elements: [{ type: 'button' as const, action_id: 'kit_frame_folder_back', text: { type: 'plain_text' as const, text: 'Go back' } }] }] : [])] }
 }
@@ -116,13 +131,29 @@ export function registerUploadFolderHandlers(app: App): void {
       const context = await authorized(input, body.team?.id || '', body.user.id)
       if (previewPending.get(view.id) !== pending) return
       const edits = renameEdits(view.state?.values ?? {}, action)
-      await client.views.update({ view_id: view.id, hash: view.hash, view: folderReviewModal(context, edits) })
+      await client.views.update({ view_id: view.id, hash: view.hash, view: folderReviewModal(context, edits, input.page) })
     } catch {
       // The authoritative validation runs on Continue. A stale hash or a
       // failed refresh must never interrupt editing or change upload state.
     } finally {
       if (previewPending.get(view.id) === pending) previewPending.delete(view.id)
     }
+  })
+  app.action(/^kit_frame_folder_page_(next|previous)$/, async ({ ack, body, action, client }) => {
+    await ack()
+    if (!('view' in body) || !body.view?.hash || !('value' in action)) return
+    const view = body.view
+    previewPending.delete(view.id)
+    try {
+      const input = JSON.parse(view.private_metadata || '') as Input
+      const context = await authorized(input, body.team?.id || '', body.user.id)
+      const page = Number(action.value)
+      if (!Number.isInteger(page) || page < 0 || page * 20 >= context.files.filter(f => f.state === 'awaiting').length) return
+      const next = view.callback_id === 'kit_frame_folder_preview'
+        ? folderReviewModal(context, renameEdits(view.state?.values ?? {}), page)
+        : confirmation(context, { ...input, page })
+      await client.views.update({ view_id: view.id, hash: view.hash, view: next })
+    } catch { console.warn('[upload-folder] Preview page deferred') }
   })
   app.view('kit_frame_folder_preview', async ({ ack, body, view, client }) => {
     previewPending.delete(view.id)
@@ -132,6 +163,7 @@ export function registerUploadFolderHandlers(app: App): void {
       const context = await authorized(input, body.team?.id || '', body.user.id)
       if (input.form !== 'batch') throw new Error('The naming form changed. Open the latest folder card.')
       input.edits = renameEdits(view.state.values)
+      input.page = 0
       const preview = previewBatchRename(context, input.edits)
       await client.views.update({ view_id: view.id, view: preview.error ? folderReviewModal(context, input.edits) : confirmation(context, input) })
     } catch (error) {

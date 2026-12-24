@@ -1,3 +1,5 @@
+import { studioClosed } from '../time/studio-closure'
+import { checkCronFreshness } from './probes'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { readFileSync } from 'node:fs'
@@ -40,6 +42,28 @@ function fixture() {
   } }
   return { io, state, queue, messages, failCommit(value: boolean) { commitFails = value }, failSend(value: boolean) { sendFails = value } }
 }
+
+test('studio closure follows Detroit midnight; monitor only the jobs still due', () => {
+  assert.equal(studioClosed(Date.parse('2026-12-24T04:59:59Z')), false)
+  assert.equal(studioClosed(Date.parse('2026-12-24T05:00:00Z')), true)
+  assert.equal(studioClosed(Date.parse('2027-01-04T04:59:59Z')), true)
+  assert.equal(studioClosed(Date.parse('2027-01-04T05:00:00Z')), false)
+  const check = (at: string, id: string) => checkCronFreshness({}, new Date(at), {}).find(row => row.key === 'cron:' + id)
+  assert.equal(check('2026-12-30T14:00:00Z', 'dropbox-inbox-sweep')?.ok, false)
+  assert.equal(check('2026-12-30T14:00:00Z', 'daily-hours-reminder'), undefined)
+  assert.equal(check('2027-01-04T05:05:00Z', 'delivery-dropbox-scan'), undefined)
+  assert.equal(check('2027-01-04T05:20:00Z', 'delivery-dropbox-scan')?.ok, false)
+  assert.equal(check('2027-01-04T12:00:00Z', 'pending-checkin-nudge'), undefined)
+  assert.equal(check('2027-01-05T02:00:00Z', 'pending-checkin-nudge')?.ok, false)
+})
+
+test('closure observations still persist without a DM or replay backlog', async () => {
+  const f = fixture()
+  await publishHealthReport({ ...report('quiet', 1, result(false)), observed_at: '2026-12-24T14:00:00Z' }, f.io)
+  assert.equal(f.messages.size, 0)
+  assert.equal(f.state.get('supabase')?.status, 'down')
+  assert.equal(f.queue.size, 0)
+})
 
 test('digest failure becomes shared history; watchdog sends one recovery, then stays silent', async () => {
   const f = fixture()

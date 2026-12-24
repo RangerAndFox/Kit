@@ -16,15 +16,16 @@ const appTs = readFileSync(join(SRC, 'app.ts'), 'utf8')
 const messagesTs = readFileSync(join(SRC, 'handlers', 'messages.ts'), 'utf8')
 
 describe('DM keyword shortcut registry', () => {
-  it('contains every supported strict card shortcut in routing order', () => {
+  it('contains the legacy card shortcuts in routing order and leaves update to the authenticated dispatcher', () => {
     expect(DM_SHORTCUT_REGISTRY.map((shortcut) => shortcut.id)).toEqual([
       'dashboard',
       'storyboard',
       'new-project',
-      'update-project',
       'archive-project',
       'delete-project',
     ])
+    expect(messagesTs.slice(messagesTs.indexOf('export async function handleDmShortcut(')))
+      .toContain('await handleNaturalCommandShortcut(')
   })
 
   it('routes the Assistant callback through the shared dispatcher', () => {

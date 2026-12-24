@@ -8,6 +8,7 @@
  * Every probe is wrapped so a failure becomes a CheckResult, never a throw.
  */
 
+import { quietCrons, REOPEN_MS, studioClosed } from '../time/studio-closure'
 import { dropboxRpc } from '../dropbox/client'
 import { frameioHeaders } from '../frameio/auth'
 import { createAdminClient } from '../supabase/admin'
@@ -16,6 +17,7 @@ import { assertNoStalledDeliveryReceipts } from '../slack/durable-delivery'
 import { listTranscriptFiles, driveTranscriptsFolderId } from '../integrations/drive-transcripts'
 import type { CheckResult, Status } from './diff'
 import { runHealthProbe as probe } from './probe'
+import { studioOutcomeProbes } from './studio-outcomes'
 import { deliveryQueueDetail } from './delivery-queue'
 import { mostRecentScheduledFire, intervalElapsedMs } from './cron-schedule'
 import { getCronSpecs, RAILWAY_CRON_IDS, type CronRegistration } from './cron-specs'
@@ -27,6 +29,7 @@ import { getCronSpecs, RAILWAY_CRON_IDS, type CronRegistration } from './cron-sp
  */
 export async function runIntegrationProbes(): Promise<CheckResult[]> {
   const probes: Array<Promise<CheckResult>> = [
+    ...studioOutcomeProbes(),
     probe('delivery-notifications', 'Delivery notification receipts', assertNoStalledDeliveryReceipts),
     probe('control-outbox', 'Control requests and alerts', async (signal) => {
       const { data, error } = await outboxDb().from('kit_control_outbox').select('id,status,created_at')
@@ -154,6 +157,7 @@ export function checkCronFreshness(
     const disabledByConfig = registered ? !registered.enabled
       : !remote && configuredSpec.enabled ? !configuredSpec.enabled(env) : false
     if (disabledByConfig) continue
+    if (quietCrons.has(cronId) && studioClosed(now.getTime())) continue
     if ((hb.success && (Number.isNaN(success!) || success! > now.getTime() + 60_000)) ||
       (hb.attempt && (Number.isNaN(attempt!) || attempt! > now.getTime() + 60_000))) {
       out.push({ key, label, ok: false, detail: 'invalid heartbeat timestamp' })
@@ -166,6 +170,10 @@ export function checkCronFreshness(
     const notYetDue = spec.kind === 'daily' && (!fire || now.getTime() < fire.getTime() + graceMs)
     const requiredFire = spec.kind === 'daily' && fire && notYetDue
       ? mostRecentScheduledFire(spec, new Date(fire.getTime() - 1)) : fire
+    // Wait for the first post-closure run (plus its normal grace) before judging freshness.
+    if (quietCrons.has(cronId) && now.getTime() >= REOPEN_MS && (spec.kind === 'interval'
+      ? intervalElapsedMs(spec, REOPEN_MS, now) < spec.maxAgeMin * 60_000
+      : requiredFire && studioClosed(requiredFire.getTime()))) continue
     const enrolledAfterRequired = enrolledMs !== null && requiredFire !== null && enrolledMs > requiredFire.getTime()
 
     // Never observed: hold green through startup grace / until first fire is due.

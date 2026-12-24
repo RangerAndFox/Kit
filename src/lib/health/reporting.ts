@@ -1,3 +1,4 @@
+import { studioClosed } from '../time/studio-closure'
 import { diffHealth, type CheckResult } from './diff'
 import { healthAlertText } from './alert-text'
 import { formatHealthDigest, type CheckinSummary } from './digest'
@@ -25,12 +26,13 @@ export interface HealthReportStore {
 }
 
 /** Discard late snapshots; a slow, older run cannot reopen a recovered incident. */
-export function planHealthReport(report: HealthReport, previous: HealthRow[]): Omit<ReportPlan, 'channel'> {
+export function planHealthReport(report: HealthReport, previous: HealthRow[], quiet = false): Omit<ReportPlan, 'channel'> {
   const byKey = new Map(previous.map(row => [row.key, row]))
   const checks = report.checks.filter(check => {
     const before = byKey.get(check.key)
     return !before || Date.parse(before.checked_at) < Date.parse(report.observed_at)
   })
+  if (quiet || studioClosed(Date.parse(report.observed_at))) return { checks, text: null }
   const diff = diffHealth(statusMap(previous), checks)
   if (!report.digest) {
     return { checks, text: diff.downed.length || diff.recovered.length ? healthAlertText(diff) : null }
@@ -53,6 +55,7 @@ export function planHealthReport(report: HealthReport, previous: HealthRow[]): O
  * leaves the head pending; later reports must finish it before they advance.
  */
 export async function publishHealthReport(report: HealthReport, io: {
+  quiet?: boolean
   store: HealthReportStore
   resolveDm(recipient: string): Promise<string>
   send(input: { key: string; channel: string; text: string }): Promise<unknown>
@@ -62,10 +65,11 @@ export async function publishHealthReport(report: HealthReport, io: {
   for (const next of pending) {
     let plan = next.plan
     if (!plan) {
-      const prepared = planHealthReport(next, await io.store.state())
+      const prepared = planHealthReport(next, await io.store.state(), io.quiet)
       plan = await io.store.plan(next.id, { ...prepared,
         channel: prepared.text ? await io.resolveDm(next.recipient) : null })
     }
+    if (plan.text && io.quiet) return // Preserve any pre-closure immutable plan for recovery.
     if (plan.text) {
       if (!plan.channel) throw new Error('Health report has no private destination')
       await io.send({ key: `health-report:${next.id}`, channel: plan.channel, text: plan.text })

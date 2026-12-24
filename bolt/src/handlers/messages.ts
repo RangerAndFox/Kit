@@ -40,6 +40,7 @@ import { maybeParticipate } from '../participation/participant'
 
 import { runOrchestrator } from '../llm/orchestrator'
 import { appendAssistantTurn, hasPendingClarification, hasPendingDeliverySpec } from '../llm/memory'
+import { confirmedChannelSpecs, specField } from './confirmed-specs'
 import { deliverySpecFollowup, isDeliverySpecQuestion } from '../llm/delivery-spec'
 import { hasCheckinReplyIntent } from '../checkins/reply-intent'
 import { setThinking, clearThinking } from '../llm/status'
@@ -47,8 +48,6 @@ import { stashIntake } from '../../../src/lib/storyboard/stash'
 import { projectNameFromFilename } from '../../../src/lib/storyboard/parser'
 import { isNewProjectTrigger, sendNewProjectIntake } from './newproject-intake'
 export { isNewProjectTrigger } from './newproject-intake'
-import { isUpdateProjectTrigger } from './updateproject-card'
-import { buildUpdateProjectCardForContext } from './interactions'
 import { buildArchiveCardForContext } from '../archive/handlers'
 import { dashboardBaseUrl } from './dashboard-card'
 import { isArchiveTrigger } from '../../../src/lib/archive/types'
@@ -465,7 +464,8 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
   }
   const guidanceInput = clarifyingGuide ? `Explain how to ${messageText}` : messageText
   const commandRequest = isCommandRequest(messageText)
-  const deliverySpecInquiry = !clarifyingGuide && (isDeliverySpecQuestion(messageText) ||
+  const field = !clarifyingGuide && channelType !== 'im' ? specField(messageText) : null
+  const deliverySpecInquiry = !clarifyingGuide && (field !== null || isDeliverySpecQuestion(messageText) ||
     (!commandRequest && !isGuidanceQuestion(guidanceInput) && hasPendingDeliverySpec(teamId, channelId, userId) &&
       !(channelType === 'im' && (hasCheckinReplyIntent(messageText, 0) || parseConfirmDecision(messageText)))))
   const guidanceQuestion = !deliverySpecInquiry && isGuidanceQuestion(guidanceInput)
@@ -500,9 +500,6 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
     // Parsed check-in awaiting confirmation: a typed "yes"/"redo" completes
     // it — the buttons' click events travel a Slack path that has proven
     // unreliable, so the flow can't depend on them.
-    console.log(
-      `[checkin] DM from ${userId} (channelType=${channelType}, hasAssistantThread=${!!assistantThreadTs}) text="${messageText.slice(0, 24)}" — checking parsed-confirm`,
-    )
     const confirmed = await handleParsedCheckinText({
       app,
       slackUserId: userId,
@@ -524,6 +521,12 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
     workspaceId ? resolveUserContext(workspaceId, userId, userEmail) : Promise.resolve(null),
     workspaceId ? resolveProjectFromChannel(workspaceId, channelId) : Promise.resolve(null),
   ])
+
+  if (field && channelProject && user) {
+    const answer = await confirmedChannelSpecs(channelId, channelProject, field).catch(() => null)
+    await postReply(answer || deliverySpecFollowup(true))
+    return
+  }
 
   // Instruction questions must bypass ALL action handlers, including a
   // pending onboarding flow or notes/hour parsers from an earlier turn.
@@ -680,6 +683,7 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
       openCommand: (request) => offerNaturalCommand({ app, userId, teamId, channelId, threadTs: replyThreadTs, messageTs }, request),
     })
 
+    if (!reply) return // The command surface (e.g. the update picker) already replied.
     postingReply = true
     if (guidance) {
       const sent = await app.client.chat.postMessage({ channel: channelId, thread_ts: replyThreadTs, text: reply, blocks: guidanceBlocks(guidance, user?.tier) })
@@ -727,22 +731,23 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
 async function resolveProjectFromChannel(
   workspaceId: string,
   channelId: string,
-): Promise<{ name: string; client: string | null; code: string | null } | null> {
+): Promise<{ id: string; name: string; client: string | null; code: string | null } | null> {
   if (!workspaceId || !channelId) return null
   try {
     const supabase = createAdminClient()
     const { data } = await supabase
       .from('projects')
-      .select('name, client, project_code')
+      .select('id, name, client, project_code')
       .eq('workspace_id', workspaceId)
       .or(
         `external_links->>slack_id.eq.${channelId},external_links->>slack_channel_id.eq.${channelId},slack_channel_id.eq.${channelId}`,
       )
-      .limit(1)
+      .limit(2)
       .maybeSingle()
 
     if (data?.name) {
       return {
+        id: data.id,
         name: data.name,
         client: (data as any).client || null,
         code: (data as any).project_code || null,
@@ -845,7 +850,7 @@ export function normalizeDmShortcutText(text: string): string {
 }
 
 type DmShortcut = {
-  id: 'dashboard' | 'storyboard' | 'new-project' | 'update-project' | 'archive-project' | 'delete-project'
+  id: 'dashboard' | 'storyboard' | 'new-project' | 'archive-project' | 'delete-project'
   matches: (text: string) => boolean
   run: (app: App, context: DmShortcutContext) => Promise<void>
 }
@@ -922,19 +927,6 @@ export const DM_SHORTCUT_REGISTRY: readonly DmShortcut[] = [
     matches: isNewProjectTrigger,
     run: async (app, context) => {
       await sendNewProjectIntake({ client: app.client, userId: context.userId, channelId: context.channelId, threadTs: context.threadTs })
-    },
-  },
-  {
-    id: 'update-project',
-    matches: isUpdateProjectTrigger,
-    run: async (app, context) => {
-      const card = await buildUpdateProjectCardForContext({
-        teamId: context.teamId,
-        channelId: context.channelId,
-        threadTs: context.threadTs,
-        client: app.client,
-      })
-      await app.client.chat.postMessage(card)
     },
   },
   {

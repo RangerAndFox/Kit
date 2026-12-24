@@ -1,3 +1,4 @@
+import { studioClosed } from '../time/studio-closure'
 import { randomUUID } from 'node:crypto'
 import { inngest } from './client'
 import { deliverOutbox, outboxDb, requirePriorAlertAcknowledged, type OutboxRow } from '../control-center/outbox'
@@ -63,7 +64,10 @@ async function dispatchAction(row: OutboxRow): Promise<void> {
 export async function drainControlOutbox(): Promise<{ processed: number }> {
   const started = Date.now()
   const db = outboxDb()
-  const { data: rows, error } = await db.from('kit_control_outbox').select('id').in('status', ['pending', 'retry', 'processing']).lte('next_attempt_at', new Date().toISOString()).order('next_attempt_at').limit(10)
+  const requests = db.from('kit_control_outbox').select('id')
+  // Leave alerts unclaimed, but keep explicit dashboard/Slack refresh requests usable.
+  if (studioClosed()) requests.eq('kind', 'control_action')
+  const { data: rows, error } = await requests.in('status', ['pending', 'retry', 'processing']).lte('next_attempt_at', new Date().toISOString()).order('next_attempt_at').limit(10)
   if (error) throw new Error('Outbox read failed')
   let processed = 0
   for (const candidate of rows || []) {

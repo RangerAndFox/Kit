@@ -1,3 +1,4 @@
+import { studioClosed } from '../time/studio-closure'
 import { createAdminClient } from '../supabase/admin'
 import { loadHealthRows } from './state'
 import { deliverSlackOnce } from '../slack/durable-delivery'
@@ -50,5 +51,5 @@ function databaseStore(): HealthReportStore {
 
 export async function reportHealth(report: HealthReport): Promise<void> {
   if (!process.env.SLACK_BOT_TOKEN) throw new Error('Health reporting Slack token is not configured')
-  await publishHealthReport(report, { store: databaseStore(), resolveDm: resolveHealthDm, send: deliverSlackOnce })
+  await publishHealthReport(report, { quiet: studioClosed(), store: databaseStore(), resolveDm: resolveHealthDm, send: deliverSlackOnce })
 }

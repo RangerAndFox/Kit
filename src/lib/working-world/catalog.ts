@@ -4,7 +4,7 @@ import type { WorldDefinition } from './types'
  * Dormant managed-agent definitions are deliberately not registered as live. */
 export const WORLD_AGENTS: readonly WorldDefinition[] = [
   { id: 'kit', name: 'Kit', role: 'Recorded agent runs', district: 'hq', kind: 'orchestrator', description: 'Recorded Kit agent runs. Conversational Slack turns do not yet expose session telemetry.', sources: ['runs', 'run-history'], color: '#77ba82' },
-  { id: 'production', name: 'Production', role: 'Project control', district: 'production', kind: 'workflow', description: 'Project creation, updates and storyboard work.', sources: ['creation', 'updates', 'storyboards'], color: '#ae9dcd' },
+  { id: 'production', name: 'Production', role: 'Project control', district: 'production', kind: 'workflow', description: 'Project creation, updates and storyboard work.', sources: ['sync', 'creation', 'updates', 'storyboards'], color: '#ae9dcd' },
   { id: 'delivery', name: 'Delivery', role: 'Dropbox → Frame', district: 'delivery', kind: 'workflow', description: 'Exact-source approvals and upload receipts. Waiting for approval is not an outage.', sources: ['uploads', 'upload-history'], color: '#83b8ca' },
   { id: 'people', name: 'People ops', role: 'Project access', district: 'people', kind: 'workflow', description: 'Durable project-access requests. Not every onboarding service step is instrumented.', sources: ['people'], color: '#dc9579' },
   { id: 'finance', name: 'Timekeeper', role: 'Hours confirmations', district: 'finance', kind: 'specialist', description: 'Workspace members’ outstanding hours cards. Harvest success requires a receipt.', sources: ['hours'], color: '#dab56a' },

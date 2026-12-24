@@ -11,6 +11,7 @@
  * Spec: KIT-BRAIN-SPEC.md §3.2
  */
 
+import { studioClosed } from '../time/studio-closure'
 import { inngest } from './client'
 import { sweepDeadlines } from '../brain/flagger'
 import { runScavengerForWorkspace } from '../brain/scavenger'
@@ -55,6 +56,7 @@ export const brainScavengerScan = inngest.createFunction(
     triggers: [{ cron: 'TZ=UTC 0 7 * * 1-5' }], // 7am UTC
   },
   async ({ step, logger }) => {
+    if (studioClosed()) return { skipped: 'studio-closed' }
     if (process.env.KIT_BRAIN_SCAVENGER_ENABLED !== 'true') {
       return { skipped: 'KIT_BRAIN_SCAVENGER_ENABLED is false' }
     }
@@ -106,6 +108,7 @@ export const brainDeadlineSweep = inngest.createFunction(
     triggers: [{ cron: 'TZ=America/Detroit 0 * * * 1-5' }], // every hour on the hour
   },
   async ({ step, logger }) => {
+    if (studioClosed()) return { skipped: 'studio-closed' }
     if (process.env.KIT_BRAIN_DEADLINE_SWEEP_ENABLED !== 'true') {
       return { skipped: 'KIT_BRAIN_DEADLINE_SWEEP_ENABLED is false' }
     }

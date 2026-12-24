@@ -22,7 +22,8 @@ return {
     kind: 'interval', days: WEEKDAYS, tz: 'America/Detroit', label: 'Direct Plaud ingest', maxAgeMin: 45,
     enabled: (env) => env.PLAUD_INGEST_ENABLED === 'true',
   },
-  'pre-meeting-scan': { kind: 'interval', days: WEEKDAYS, tz: 'America/Detroit', label: 'Meeting briefings scan', maxAgeMin: 45 },
+  'pre-meeting-scan': { kind: 'interval', days: WEEKDAYS, tz: 'America/Detroit', label: 'Meeting briefings scan', maxAgeMin: 45,
+    enabled: (env) => env.GOOGLE_CALENDAR_INGEST_ENABLED === 'true' },
 
   // ── Railway (Bolt) interval crons ──
   'daily-hours-reminder': { kind: 'interval', days: WEEKDAYS, tz: 'America/Detroit', label: 'Daily hours reminder sweep (Railway)', maxAgeMin: 90 },

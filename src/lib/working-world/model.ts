@@ -46,6 +46,18 @@ export function safeWorldHref(href: string | null | undefined): string | null {
   return null
 }
 
+/** Group blocked work by project and workflow, oldest record first. */
+export function producerExceptions(snapshot: WorldSnapshot): WorldTask[] {
+  const blocked = snapshot.agents.flatMap(a => a.tasks).filter(t => t.state === 'blocked')
+    .sort((a,b) => (a.at || '').localeCompare(b.at || ''))
+  const groups = new Map<string, WorldTask>()
+  for (const task of blocked) {
+    const key = JSON.stringify([task.project || task.id, task.source, task.owner])
+    if (!groups.has(key)) groups.set(key, task)
+  }
+  return [...groups.values()]
+}
+
 const priority: Record<WorldState, number> = { blocked: 6, working: 5, waiting: 4, unknown: 3, idle: 1, unconnected: 0 }
 export function buildWorldSnapshot(args: {
   workspaceName: string; observedAt: string; tasks: WorldTask[]; sources: WorldSource[]

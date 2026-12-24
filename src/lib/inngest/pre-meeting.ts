@@ -12,6 +12,7 @@
  * Spec: docs/superpowers/specs/2026-05-21-pre-meeting-briefings-design.md
  */
 
+import { studioClosed } from '../time/studio-closure'
 import { inngest } from './client'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { fetchUpcomingEvents } from '@/lib/integrations/google-calendar'
@@ -25,10 +26,9 @@ import {
   shouldBriefAsBizdev,
 } from '@/lib/agent/bizdev-briefing'
 import { matchAttendeesToStaff } from '@/lib/agent/briefing-composer'
-import { deliverBriefingToRecipient, occurrenceSummaryStatus } from '@/lib/agent/briefing-delivery'
-import { recordCronSuccess } from '@/lib/health/state'
+import { briefingDue, deliverBriefingToRecipient, occurrenceSummaryStatus } from '@/lib/agent/briefing-delivery'
+import { recordCronAttempt, recordCronSuccess } from '@/lib/health/state'
 
-const SLACK_API = 'https://slack.com/api'
 
 function ingestEnabled(): boolean {
   return process.env.GOOGLE_CALENDAR_INGEST_ENABLED === 'true'
@@ -44,23 +44,6 @@ function matchThreshold(): number {
   return Number.isFinite(t) && t > 0 && t <= 1 ? t : 0.5
 }
 
-async function postSlack(channel: string, text: string): Promise<string> {
-  const token = process.env.SLACK_BOT_TOKEN
-  if (!token) throw new Error('SLACK_BOT_TOKEN not set')
-  if (!channel) throw new Error('channel required for postSlack')
-  const res = await fetch(`${SLACK_API}/chat.postMessage`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json; charset=utf-8',
-    },
-    body: JSON.stringify({ channel, text, mrkdwn: true }),
-    signal: AbortSignal.timeout(8_000),
-  })
-  const json = await res.json().catch(() => ({}))
-  if (!json.ok) throw new Error(`chat.postMessage failed: ${json.error || res.status}`)
-  return json.ts
-}
 
 // ─── Cron: scan for upcoming events ───────────────────────────
 
@@ -72,13 +55,14 @@ export const preMeetingScan = inngest.createFunction(
     triggers: [{ cron: 'TZ=America/Detroit */15 * * * 1-5' }],
   },
   async ({ step, logger }) => {
-    await step.run('heartbeat', async () => {
-      try { await recordCronSuccess('pre-meeting-scan') } catch {}
-      return true
-    })
+    if (studioClosed()) return { skipped: 'studio-closed' }
     if (!ingestEnabled()) {
       return { skipped: true, reason: 'GOOGLE_CALENDAR_INGEST_ENABLED is false' }
     }
+    await step.run('heartbeat', async () => {
+      try { await recordCronAttempt('pre-meeting-scan') } catch {}
+      return true
+    })
 
     const lead = leadTimeMs()
     const now = Date.now()
@@ -98,23 +82,18 @@ export const preMeetingScan = inngest.createFunction(
       const sb = createAdminClient()
 
       const workspaceId = process.env.KIT_DEFAULT_WORKSPACE_ID
-      let projectsQuery = sb
+      if (!workspaceId) throw new Error('Meeting scan needs a verified workspace')
+      const projectsQuery = sb
         .from('projects')
         .select('id, name, client, project_code, brief_summary, external_ids')
         .eq('status', 'active')
         .limit(50)
-      if (workspaceId) {
-        projectsQuery = projectsQuery.eq('workspace_id', workspaceId)
-      } else {
-        console.warn(
-          '[pre-meeting-scan] KIT_DEFAULT_WORKSPACE_ID is not set; classifier may see projects from all workspaces',
-        )
-      }
-      const { data: projectRows } = await projectsQuery
+      const { data: projectRows, error: projectsError } = await projectsQuery.eq('workspace_id', workspaceId)
+      if (projectsError) throw new Error('Meeting project lookup failed')
 
       // Bizdev-role staff emails (+ aliases) — gates the bizdev briefing
       // path for meetings that don't classify to any project.
-      const { data: bizdevStaffRows } = await sb
+      const { data: bizdevStaffRows, error: bizdevError } = await sb
         .from('staff')
         .select('email, email_aliases')
         .eq('role', 'bizdev')
@@ -130,7 +109,7 @@ export const preMeetingScan = inngest.createFunction(
       // Full active staff directory — used to decide, per event, whether an
       // unmatched meeting is a bizdev conversation (matched internal staffer +
       // external attendee), and later to resolve recipients at dispatch.
-      const { data: staffRows } = await sb
+      const { data: staffRows, error: staffError } = await sb
         .from('staff')
         .select('id, email, email_aliases, slack_user_id, full_name, is_active')
         .eq('is_active', true)
@@ -138,12 +117,13 @@ export const preMeetingScan = inngest.createFunction(
       // Which events are already tracked — one batched query instead of one
       // per event per replay.
       const eventIds = events.map((ev: any) => ev.event_id)
-      const { data: existingRows } = eventIds.length
+      const { data: existingRows, error: existingError } = eventIds.length
         ? await sb
             .from('meeting_briefings')
             .select('event_id, status')
             .in('event_id', eventIds)
-        : { data: [] }
+        : { data: [], error: null }
+      if (bizdevError || staffError || existingError) throw new Error('Meeting routing lookup failed')
       const alreadyTracked = (existingRows || [])
         .filter((r: any) => r.status !== 'failed')
         .map((r: any) => r.event_id)
@@ -276,6 +256,7 @@ export const preMeetingScan = inngest.createFunction(
       )
     }
 
+    await step.run('scan-complete', () => recordCronSuccess('pre-meeting-scan'))
     return { scheduled: dispatches.length, scanned: events.length }
   },
 )
@@ -291,17 +272,29 @@ export const preMeetingDispatch = inngest.createFunction(
     triggers: [{ event: 'pre-meeting/dispatch' }],
   },
   async ({ event, step }) => {
+    if (studioClosed()) return { skipped: 'studio-closed' }
     if (!ingestEnabled()) {
       return { skipped: true }
     }
     const { event_id, project_id, event: calendarEvent, meetingType } = event.data
 
     try {
-      const artifact = await step.run('compose', () =>
-        meetingType === 'bizdev'
+      const startsAt = String(calendarEvent?.start_time || '')
+      const artifact = await step.run('compose', async () => {
+        if (!briefingDue(startsAt)) return null
+        return meetingType === 'bizdev'
           ? composeBizdevBriefing({ event: calendarEvent })
-          : composeBriefing({ event: calendarEvent, projectId: project_id }),
-      )
+          : composeBriefing({ event: calendarEvent, projectId: project_id })
+      })
+      if (!artifact) {
+        return step.run('expire-briefing', async () => {
+          const { error } = await createAdminClient().from('meeting_briefings')
+            .update({ status: 'skipped', error: 'briefing_expired', updated_at: new Date().toISOString() })
+            .eq('event_id', event_id).eq('status', 'pending')
+          if (error) throw new Error('briefing_expiration_failed')
+          return { skipped: true, reason: 'briefing_expired' }
+        })
+      }
 
       // Canonical occurrence row id — the delivery ledger keys on this, not on
       // event_id, so identity lives in one place (meeting_briefings).
@@ -327,34 +320,21 @@ export const preMeetingDispatch = inngest.createFunction(
       // reconciled via Slack message metadata, so a retry after an ambiguous
       // (timeout) send does not duplicate. This is the authoritative delivery
       // state — notified_user_ids is no longer written.
-      const outcomes: any[] = []
-      for (const r of artifact.recipients) {
-        const outcome = await step.run(`notify-${r.staff_id}`, () =>
-          deliverBriefingToRecipient({
-            token,
-            meetingBriefingId,
-            recipient: r,
-            text: artifact.channelText,
-          }),
-        )
-        outcomes.push(outcome)
-      }
+      const outcomes = await Promise.all(artifact.recipients.map(r =>
+        step.run(`notify-${r.staff_id}`, async () => {
+          if (!briefingDue(startsAt)) return { status: 'expired' }
+          return deliverBriefingToRecipient({
+            token, meetingBriefingId, recipient: r, text: artifact.channelText, startsAt,
+          })
+        }),
+      ))
       const delivered = outcomes.filter((o) => o?.status === 'sent').length
       // Occurrence summary is 'sent' ONLY if every recipient reached ledger
       // status 'sent'. A 'locked' recipient (another run holds the claim) leaves
       // it 'pending' — the ledger stays the source of truth and the holder run
       // completes it.
-      const summaryStatus = occurrenceSummaryStatus(outcomes, artifact.recipients.length)
-
-      // Channel posting is OFF by default — it would expose the briefing to
-      // everyone in the channel, not just the people on the call. Opt in only
-      // for non-sensitive workflows via BRIEFING_POST_CHANNEL=true.
-      const postChannel = process.env.BRIEFING_POST_CHANNEL === 'true'
-      const channelTs = postChannel && artifact.projectChannelId
-        ? await step.run('post-channel', () =>
-            postSlack(artifact.projectChannelId!, artifact.channelText),
-          )
-        : null
+      const expired = outcomes.some(o => o.status === 'expired')
+      const summaryStatus = expired ? 'failed' : occurrenceSummaryStatus(outcomes, artifact.recipients.length)
 
       // Occurrence-level summary only; per-recipient truth lives in the ledger.
       // A recipient whose delivery threw never reaches here (its step throws →
@@ -362,18 +342,18 @@ export const preMeetingDispatch = inngest.createFunction(
       // 'locked' DOES reach here without throwing, so we derive the summary from
       // the outcomes rather than assuming 'sent'.
       const sb = createAdminClient()
-      await sb
+      const { error } = await sb
         .from('meeting_briefings')
         .update({
           briefing_md: artifact.channelText,
-          slack_channel_id: postChannel ? artifact.projectChannelId : null,
-          slack_message_ts: channelTs,
+          error: expired ? 'briefing_expired' : null,
           status: summaryStatus,
           updated_at: new Date().toISOString(),
         })
         .eq('event_id', event_id)
 
-      return { sent: summaryStatus === 'sent', status: summaryStatus, dmCount: delivered, channelTs }
+      if (error) throw new Error('briefing_summary_failed')
+      return { sent: summaryStatus === 'sent', status: summaryStatus, dmCount: delivered }
     } catch (err: any) {
       // Mark briefing as failed but rethrow so Inngest retries fire.
       const sb = createAdminClient()
@@ -381,7 +361,7 @@ export const preMeetingDispatch = inngest.createFunction(
         .from('meeting_briefings')
         .update({
           status: 'failed',
-          error: String(err?.message || err),
+          error: 'briefing_dispatch_failed',
           updated_at: new Date().toISOString(),
         })
         .eq('event_id', event_id)

@@ -144,6 +144,12 @@ describe('studio holidays', () => {
     expect(set.has('2026-12-25')).toBe(true) // Christmas (Friday)
   })
 
+  it('excludes the studio shutdown from catch-up scans, not the return date', () => {
+    expect(isWorkday('2026-12-24')).toBe(false)
+    expect(isWorkday('2026-12-30')).toBe(false)
+    expect(isWorkday('2027-01-04')).toBe(true)
+  })
+
   it('isWorkday is false on holidays and weekends, true on normal weekdays', () => {
     expect(isWorkday('2026-07-03')).toBe(false) // observed July 4
     expect(isWorkday('2026-07-04')).toBe(false) // Saturday anyway

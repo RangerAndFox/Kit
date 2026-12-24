@@ -13,6 +13,8 @@
  * from staff with an open check-in row, in a DM or a legacy personal Kit channel).
  */
 
+import { listTimeEntriesForUser } from '../../../src/lib/harvest/client'
+import { isOnTimeOff } from '../../../src/lib/staff/time-off'
 import type { App } from '@slack/bolt'
 import { createAdminClient } from '../../../src/lib/supabase/admin'
 import { CHECKIN_STALE_AFTER_DAYS, checkinToday, ymdAddDays } from './date'
@@ -107,7 +109,7 @@ export async function nudgePendingCheckins(app: App): Promise<{ nudged: number }
   const today = checkinToday()
   const { data: rows, error } = await sb
     .from('daily_hours_checkins')
-    .select('id, slack_user_id, dm_channel_id, dm_ts, status, check_in_date, nudged_at, parsed_entries')
+    .select('id, staff_id, slack_user_id, dm_channel_id, dm_ts, status, check_in_date, nudged_at, parsed_entries')
     .gte('check_in_date', ymdAddDays(today, -CHECKIN_STALE_AFTER_DAYS))
     .in('status', ['sent', 'parsed'])
   if (error) throw new Error(`load pending failed: ${error.message}`)
@@ -126,6 +128,25 @@ export async function nudgePendingCheckins(app: App): Promise<{ nudged: number }
       if (Number.isFinite(ageMs) && ageMs < 48 * 60 * 60 * 1000) continue
     }
     try {
+      // Only suppress unanswered prompts. A direct Harvest entry never
+      // confirms a separate parsed card and never changes the check-in.
+      if (r.status === 'sent') {
+        const { data: staff, error } = await sb.from('staff').select('harvest_user_id')
+          .eq('id', r.staff_id).eq('slack_user_id', r.slack_user_id).eq('is_active', true).maybeSingle()
+        if (error || !staff?.harvest_user_id) continue
+        if (await isOnTimeOff({ staffId: r.staff_id, date: r.check_in_date })) continue
+        // A shared Harvest bucket cannot prove that this particular artist logged time.
+        const { data: owners, error: mappingError } = await sb.from('staff')
+          .select('id').eq('harvest_user_id', staff.harvest_user_id).limit(2)
+        if (mappingError) continue
+        if (owners?.length === 1 && owners[0].id === r.staff_id &&
+            String(staff.harvest_user_id) !== process.env.HARVEST_FREELANCER_USER_ID) {
+          const logged = await listTimeEntriesForUser({
+            userId: staff.harvest_user_id, from: r.check_in_date, to: r.check_in_date,
+          })
+          if (logged.some(entry => entry.spent_date === r.check_in_date && entry.hours > 0)) continue
+        }
+      }
       // The scan may race a confirmation. Also reject historical duplicate
       // cards whose source reply belongs to a different check-in.
       if (!await checkinActionIsCurrent(r.id, r.status)) continue

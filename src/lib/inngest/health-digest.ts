@@ -13,6 +13,7 @@
  * checks still run, so nothing else regresses.
  */
 
+import { studioClosed } from '../time/studio-closure'
 import { inngest } from './client'
 import { runAllChecks } from '../health/run'
 import { loadRecentCheckins, reconcileParsedCheckins } from '../health/checkins-digest'
@@ -29,6 +30,7 @@ export const healthDailyDigest = inngest.createFunction(
     triggers: [{ cron: 'TZ=America/New_York 0 9 * * 1-5' }],
   },
   async ({ step, runId }) => {
+    if (studioClosed()) return { skipped: 'studio-closed' }
     const recipient = healthRecipient()
 
     const snapshot = await step.run('health-snapshot-v2', async () => {

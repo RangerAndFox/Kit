@@ -12,7 +12,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  buildDeliveryMetadata,
+  buildDeliveryMetadata, verifiedBriefingDm, briefingDue,
   findDeliveryTsInHistory,
   shouldReconcile,
   classifyPostOutcome,
@@ -157,6 +157,30 @@ describe('delivery pure helpers', () => {
 // ── State machine ────────────────────────────────────────────────────────────
 describe('deliverBriefingToRecipient', () => {
   const base = { token: 'xoxb-test', meetingBriefingId: MB, recipient: RECIP, text: 'hi' }
+  it('only permits a verified one-person DM', () => {
+    assert.equal(verifiedBriefingDm('U1', { id: 'D1', is_im: true, user: 'U1' }), 'D1')
+    assert.throws(() => verifiedBriefingDm('U1', { id: 'D2', is_im: true, user: 'U2' }))
+    assert.throws(() => verifiedBriefingDm('U1', { id: 'G1', is_im: false, user: 'U1' }))
+  })
+  it('releases a failed route and never redirects an uncertain post', async () => {
+    const { deps, state } = makeFakeDeps({ postPlan: ['ambiguous'] })
+    deps.resolveChannel = async () => { throw Error('name_taken') }
+    await assert.rejects(deliverBriefingToRecipient(base, deps), /route_unverified/)
+    const row = [...state.rows.values()][0]
+    assert.equal(row.status, 'failed')
+    deps.resolveChannel = async () => 'D1'
+    await assert.rejects(deliverBriefingToRecipient(base, deps), /unconfirmed/)
+    deps.resolveChannel = async () => 'D2'
+    await assert.rejects(deliverBriefingToRecipient(base, deps), /route_unverified/)
+    assert.equal(row.status, 'unconfirmed')
+    assert.equal(state.posts, 1)
+  })
+  it('rejects late or invalid starts even after routing', async () => {
+    const { deps, state } = makeFakeDeps()
+    assert.equal(briefingDue('garbage'), false)
+    await assert.rejects(deliverBriefingToRecipient({ ...base, startsAt: new Date(0).toISOString() }, deps), /expired/)
+    assert.equal(state.posts, 0)
+  })
 
   it('OSHI REGRESSION: running the workflow twice produces exactly one Slack message', async () => {
     const { deps, state } = makeFakeDeps()
