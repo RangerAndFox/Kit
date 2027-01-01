@@ -29,11 +29,14 @@ function postFromInngest(token: string) {
     })
     if (!res.ok) {
       const body = await res.text()
-      throw new Error(`slack chat.postMessage HTTP ${res.status}: ${body.slice(0, 200)}`)
+      const message = `slack chat.postMessage HTTP ${res.status}: ${body.slice(0, 200)}`
+      // Rate limited means not posted. After a 5xx we can't know.
+      throw res.status === 429 ? new SlackRejectedError(message) : new Error(message)
     }
     const json = await res.json()
     if (!json.ok) {
-      throw new SlackRejectedError(`slack chat.postMessage error: ${json.error}`)
+      const permanent = ['not_in_channel', 'channel_not_found', 'is_archived'].includes(json.error)
+      throw new SlackRejectedError(`slack chat.postMessage error: ${json.error}`, permanent)
     }
   }
 }

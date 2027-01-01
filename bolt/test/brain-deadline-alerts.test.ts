@@ -15,6 +15,7 @@ vi.mock('@/lib/supabase/admin', () => ({
     from(table: string) {
       const filters: Array<(r: Row) => boolean> = []
       let patch: Row | null = null
+      let remove = false
       let inserted: Row | null = null
       let error: { message: string } | null = null
       const q: Query = {
@@ -29,10 +30,12 @@ vi.mock('@/lib/supabase/admin', () => ({
           return q
         },
         update: (p: Row) => (patch = p, q),
+        delete: () => (remove = true, q),
         single: async () => ({ data: inserted, error }),
         then: (ok: (v: unknown) => unknown, no: (e: unknown) => unknown) => {
           const data = db.tables[table].filter((r) => filters.every((f) => f(r)))
           if (patch) data.forEach((r) => Object.assign(r, patch))
+          if (remove) db.tables[table] = db.tables[table].filter((r) => !data.includes(r))
           return Promise.resolve({ data, error }).then(ok, no)
         },
       }
@@ -41,7 +44,7 @@ vi.mock('@/lib/supabase/admin', () => ({
   }),
 }))
 
-import { type DeadlinePostFn, SlackRejectedError, findDueWatchlistItems, sweepDeadlines } from '../../src/lib/brain/flagger'
+import { type DeadlinePostFn, SlackRejectedError, deadlineAlertText, findDueWatchlistItems, sweepDeadlines } from '../../src/lib/brain/flagger'
 import { parseBrain } from '../../src/lib/brain/format'
 import { mistakeCatchEnabled } from '../src/brain/handler'
 
@@ -82,7 +85,7 @@ describe('deadline sweep', () => {
   })
 
   it('tries again after Slack refuses, but not after a timeout', async () => {
-    const refused = vi.fn().mockRejectedValueOnce(new SlackRejectedError('not_in_channel')).mockResolvedValue(undefined)
+    const refused = vi.fn().mockRejectedValueOnce(new SlackRejectedError('ratelimited')).mockResolvedValue(undefined)
     await sweep('2027-01-13T15:00:00Z', refused)
     expect(await sweep('2027-01-13T16:00:00Z', refused)).toMatchObject({ flagged: 1 })
 
@@ -91,6 +94,19 @@ describe('deadline sweep', () => {
     await sweep('2027-01-13T15:00:00Z', timeout)
     await sweep('2027-01-13T16:00:00Z', timeout)
     expect(timeout).toHaveBeenCalledTimes(1)
+    expect(db.tables.kit_actions.map((a) => a.status)).toEqual(['auto_sent'])
+  })
+
+  it('reports an unusable channel once, then leaves it alone', async () => {
+    const gone = vi.fn().mockRejectedValue(new SlackRejectedError('is_archived', true))
+    expect(await sweep('2027-01-13T15:00:00Z', gone)).toMatchObject({ failed: 1 })
+    expect(await sweep('2027-01-13T16:00:00Z', gone)).toMatchObject({ failed: 0, deduped: 1 })
+    expect(db.tables.kit_actions.map((a) => a.status)).toEqual(['dismissed'])
+  })
+
+  it('mentions people by ID but leaves capitalized words alone', () => {
+    const [item] = findDueWatchlistItems(parseBrain(markdown('2027-01-15 — U0B8ZUFKUBG sends UNBRANDED master')), { now: at('2027-01-15T15:00:00Z') })
+    expect(deadlineAlertText(item)).toBe(':warning: *Due today:* <@U0B8ZUFKUBG> sends UNBRANDED master')
   })
 })
 
@@ -99,6 +115,7 @@ describe('due dates use the studio calendar', () => {
   it('counts today as today, morning and night', () => {
     expect(days('2027-01-15T15:00:00Z', '2027-01-15 — delivery')).toEqual([0])
     expect(days('2027-01-16T03:30:00Z', '2027-01-15 — delivery')).toEqual([0])
+    expect(days('2027-01-16T15:00:00Z', 'Jan 15 — no year given')).toEqual([-1])
     expect(days('2027-01-15T15:00:00Z', '2026-11-06 — old delivery')).toEqual([])
   })
 })

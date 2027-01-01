@@ -153,7 +153,6 @@ export async function handleBrainIngestMessage(args: IngestMessageArgs): Promise
         console.error('[brain.ingest] mistake-catch post failed:', err?.data?.error || err?.message)
       }
       await recordKitAction({
-        status: 'auto_sent',
         workspaceId,
         projectId: loaded.row.project_id,
         type: 'brain_mistake_catch',

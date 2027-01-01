@@ -65,6 +65,9 @@ const MONTH_DD_RE = new RegExp(
   'i',
 )
 
+/** How long a missed date still counts as news. */
+const OVERDUE_DAYS = 3
+
 const MONTH_INDEX: Record<string, number> = {
   jan: 0, january: 0, feb: 1, february: 1, mar: 2, march: 2, apr: 3, april: 3,
   may: 4, jun: 5, june: 5, jul: 6, july: 6, aug: 7, august: 7,
@@ -87,9 +90,9 @@ export function parseDateFromBullet(text: string, now: Date = new Date()): Date 
     if (month === undefined || !Number.isFinite(day) || day < 1 || day > 31) return null
     let parsed = new Date(year, month, day)
     if (!md[3]) {
-      // If no year supplied and the date already passed, roll forward.
-      const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate())
-      if (parsed.getTime() < todayStart.getTime()) {
+      // No year: a date that just passed is overdue. Older ones mean next year.
+      const oldest = new Date(now.getFullYear(), now.getMonth(), now.getDate() - OVERDUE_DAYS)
+      if (parsed.getTime() < oldest.getTime()) {
         parsed = new Date(year + 1, month, day)
       }
     }
@@ -97,8 +100,6 @@ export function parseDateFromBullet(text: string, now: Date = new Date()): Date 
   }
   return null
 }
-
-const OVERDUE_DAYS = 3
 
 /** Midnight of the studio's current calendar day, in process-local time. */
 function studioDay(now: Date): Date {
@@ -375,7 +376,6 @@ export interface KitActionInsertOpts {
   workspaceId: string
   projectId?: string | null
   type: 'brain_deadline_flag' | 'brain_mistake_catch'
-  status: 'pending' | 'auto_sent'
   title: string
   description: string
   payload?: Record<string, unknown>
@@ -412,7 +412,7 @@ export async function recordKitAction(opts: KitActionInsertOpts): Promise<KitAct
       .eq('workspace_id', opts.workspaceId)
       .eq('action_type', opts.type)
       .like('body', `%"dedup_key":${key}}`)
-      .in('status', ['pending', 'approved', 'sent', 'auto_sent'])
+      .in('status', ['auto_sent', 'dismissed'])
       .limit(1)
     if (error) return actionFailed('lookup', error.message)
     if (existing && existing.length > 0) return { outcome: 'duplicate' }
@@ -423,7 +423,9 @@ export async function recordKitAction(opts: KitActionInsertOpts): Promise<KitAct
       workspace_id: opts.workspaceId,
       project_id: opts.projectId ?? null,
       action_type: opts.type,
-      status: opts.status,
+      // Nobody has to act on these, so never 'pending': readers list that as
+      // an open to-do.
+      status: 'auto_sent',
       requires_approval: false,
       title: opts.title,
       body: `${opts.description}\n\n${JSON.stringify(auditDetails)}`,
@@ -439,15 +441,27 @@ function actionFailed(step: string, error: string): KitActionResult {
   return { outcome: 'failed', error }
 }
 
-async function settleKitAction(id: string, status: 'auto_sent' | 'dismissed'): Promise<void> {
-  const { error } = await createAdminClient().from('kit_actions').update({ status }).eq('id', id)
+/** Free a claim whose message was not posted, so the next sweep can try again. */
+async function releaseKitAction(id: string): Promise<void> {
+  const { error } = await createAdminClient().from('kit_actions').delete().eq('id', id)
+  if (error) console.error('[brain.flagger] kit_actions release failed:', error.message)
+}
+
+/** Keep the record but show that the alert was not delivered. */
+async function dismissKitAction(id: string): Promise<void> {
+  const { error } = await createAdminClient().from('kit_actions').update({ status: 'dismissed' }).eq('id', id)
   if (error) console.error('[brain.flagger] kit_actions update failed:', error.message)
 }
 
 // ─── Swept deadline-watch driver ───────────────────────────────────────────
 
-/** Slack answered and refused the message, so it is safe to try again later. */
-export class SlackRejectedError extends Error {}
+/** Slack answered and did not post the message, so a repeat cannot duplicate it. */
+export class SlackRejectedError extends Error {
+  /** `permanent`: the channel itself is unusable, so trying again is pointless. */
+  constructor(message: string, readonly permanent = false) {
+    super(message)
+  }
+}
 
 export interface DeadlinePostFn {
   (opts: { channelId: string; text: string }): Promise<void>
@@ -481,7 +495,7 @@ export function deadlineAlertText(item: DueWatchItem): string {
         : `Due ${date}`
   const text = item.text
     .replace(/^[\s⚠️🚨]*(?:\d{4}-\d{2}-\d{2}\s*(?:[—–:-]\s*)?)?/u, '')
-    .replace(/(?<![@A-Z0-9])(U[A-Z0-9]{8,})\b/g, '<@$1>')
+    .replace(/(?<![@A-Z0-9])(U(?=[A-Z]*\d)[A-Z0-9]{8,})\b/g, '<@$1>')
     .trim()
   return `${item.daysUntil < 0 ? ':rotating_light:' : ':warning:'} *${when}:* ${text || 'see the project schedule'}`
 }
@@ -518,7 +532,6 @@ export async function sweepDeadlines(opts: SweepDeadlinesOpts): Promise<SweepDea
         workspaceId: row.workspace_id,
         projectId: row.project_id,
         type: 'brain_deadline_flag',
-        status: 'pending',
         title: `Deadline: ${shortText(item.text, 80)}`,
         description: `Watchlist item due ${dueDate}.`,
         payload: {
@@ -544,11 +557,13 @@ export async function sweepDeadlines(opts: SweepDeadlinesOpts): Promise<SweepDea
         result.failed++
         console.error('[brain.flagger] deadline post failed:', err?.message || err)
         // After a timeout Slack may still have posted it, so keep the claim.
-        if (err instanceof SlackRejectedError) await settleKitAction(action.id, 'dismissed')
+        if (err instanceof SlackRejectedError) {
+          if (err.permanent) await dismissKitAction(action.id)
+          else await releaseKitAction(action.id)
+        }
         continue
       }
       result.flagged++
-      await settleKitAction(action.id, 'auto_sent')
     }
   }
   return result
