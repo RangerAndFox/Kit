@@ -227,6 +227,7 @@ function timeLoggingLines(s: CheckinSummary): string[] {
   if (s.stuckLogging) lines.push(`${n(s.stuckLogging, 'set of hours', 'sets of hours')} got stuck while logging.`)
   if (s.loggedWithoutIds) lines.push(`${n(s.loggedWithoutIds, 'check-in says', 'check-ins say')} logged, but I have no Harvest record to match.`)
   if (s.harvestIdButStuck) lines.push(`${n(s.harvestIdButStuck, 'check-in is', 'check-ins are')} in Harvest but still open here.`)
+  if (s.expired) lines.push(`${n(s.expired, 'set of hours', 'sets of hours')} expired before being logged, and ${s.expired === 1 ? 'needs' : 'need'} adding to Harvest by hand.`)
   const waiting = s.awaitingConfirmation + s.needsClarification
   if (waiting) lines.push(`${n(waiting, 'set of hours is', 'sets of hours are')} waiting on the person to confirm${s.oldestUnlogged ? `, oldest from ${s.oldestUnlogged}` : ''}.`)
   return lines

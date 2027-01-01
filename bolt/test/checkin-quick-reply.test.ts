@@ -20,6 +20,7 @@ function table() {
   const q = {
     select: (): typeof q => q, order: (): typeof q => q, limit: (): typeof q => q,
     eq: (k: string, v: unknown): typeof q => { filters.push((r) => r[k] === v); return q },
+    neq: (k: string, v: unknown): typeof q => { filters.push((r) => r[k] !== v); return q },
     gte: (k: string, v: string): typeof q => { filters.push((r) => String(r[k]) >= v); return q },
     in: (k: string, v: unknown[]): typeof q => { filters.push((r) => v.includes(r[k])); return q },
     update: (p: Row): typeof q => { patch = p; return q },
@@ -69,6 +70,8 @@ describe('the suggested split', () => {
     ['logged in two pieces', [logged('a', '2026-12-17'), logged('b', '2026-12-17')]],
     ['only the corrected part of a day', [logged('a', '2026-12-17', split, { origin: 'partial-retry' })]],
     ['a reply covering several days', [logged('a', '2026-12-17', [entry(8, 'A'), entry(4, 'B', { spentDate: '2026-12-16' })])]],
+    ['a day with more hours still unlogged', [logged('a', '2026-12-17'), logged('b', '2026-12-17', split, { status: 'parsed' })]],
+    ['a day another check-in partly logged', [logged('a', '2026-12-17'), logged('b', '2026-12-17', [], { status: 'sent', harvest_entry_ids: [7] })]],
     ['an unmatched line', [logged('a', '2026-12-17', [{ hours: 4, resolution: 'unmatched' }])]],
   ])('suggests nothing for %s', (_label, rows) => {
     expect(pickLastSplit(rows, TODAY)).toBeNull()
@@ -87,6 +90,15 @@ describe('the buttons', () => {
     expect(mocks.rpc).toHaveBeenCalledWith('claim_checkin_reply', { p_checkin_id: 'today', p_reply_timestamps: ['200.5'] })
     expect(mocks.confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ checkinId: 'today', actorSlackUserId: 'U1' }))
     expect(JSON.stringify(client.chat.update.mock.calls[0][0].blocks)).not.toContain('"actions"')
+  })
+  it('neither button touches a day that is already partly in Harvest', async () => {
+    for (const partial of [{ origin: 'partial-retry' }, { harvest_entry_ids: [7] }]) {
+      Object.assign(mocks.rows[1], { origin: 'scheduled', harvest_entry_ids: null }, partial)
+      await again(); await handleDayOff(tap)
+      expect(mocks.rows[1].status).toBe('sent')
+    }
+    expect(mocks.confirm).not.toHaveBeenCalled()
+    expect(client.chat.postMessage.mock.calls.every(([m]) => m.text.includes('just the missing time'))).toBe(true)
   })
   it('a second tap logs nothing more', async () => {
     await again(); await again({ actionTs: '200.6' })

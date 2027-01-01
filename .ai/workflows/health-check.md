@@ -13,8 +13,8 @@ action (see "If something is red").
 Kit runs an automated version of this itself: the `healthDailyDigest` Inngest
 cron (`src/lib/inngest/health-digest.ts`) DMs the owner at 09:00
 America/New_York when something needs attention — the same probes plus the
-time-logging roll-up below. No DM means nothing was wrong or the job didn't run;
-the Inngest run history tells the two apart.
+time-logging roll-up below. No DM means nothing was wrong. The job
+records a heartbeat (`health-daily-digest`), so `healthWatchdog` alerts if it stops.
 This runbook is the deeper manual pass (for when the digest flags something, or
 for an on-demand check); the digest only speaks up about problems.
 

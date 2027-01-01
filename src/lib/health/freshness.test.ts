@@ -198,6 +198,12 @@ describe('checkCronFreshness — schedule-aware weekday crons', () => {
   })
 })
 
+it('flags a morning health check that stopped, since a good day is silent', () => {
+  const at = (success: string) => find(checkCronFreshness({ 'health-daily-digest': success }, new Date('2026-10-20T16:00:00Z'), {}), 'cron:health-daily-digest')
+  assert.equal(at('2026-10-20T13:01:00Z').ok, true)
+  assert.equal(at('2026-10-19T13:01:00Z').ok, false)
+})
+
 it('keeps Friday monitored success fresh on Monday but still flags a stale live queue', () => {
   const now = new Date('2026-10-19T04:05:00Z')
   const success = '2026-10-17T03:50:00Z'

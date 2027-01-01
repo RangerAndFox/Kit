@@ -176,6 +176,10 @@ describe('formatHealthDigest', () => {
     assert.match(digest(allGreenChecks, summarizeCheckins([row({ status: 'logging', harvest_entry_ids: null })], TODAY))!, /got stuck while logging/)
     assert.match(digest(allGreenChecks, unavailableCheckinSummary())!, /couldn’t read the hours check-ins/)
   })
+  it('speaks up when the only problem is hours that expired before being logged', () => {
+    const s = summarizeCheckins([row({ check_in_date: '2026-07-20', status: 'expired', reply_ts: '2', harvest_entry_ids: null })], TODAY)
+    assert.match(digest(allGreenChecks, s)!, /1 set of hours expired before being logged/)
+  })
   it('keeps a quiet backlog visible', () => {
     const s = summarizeCheckins([row({
       check_in_date: '2026-08-05', status: 'parsed', reply_ts: '1.2', harvest_entry_ids: null,

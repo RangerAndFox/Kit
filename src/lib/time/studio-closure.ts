@@ -21,4 +21,5 @@ export const quietCrons = new Set([
   'missed-checkin-reply-recovery', 'daily-celebrations', 'project-share-recovery',
   'behance-elevenlabs-sync', 'ae-render-notify', 'project-control-recovery',
   'delivery-dropbox-scan', 'delivery-specs-scan', 'pre-meeting-scan',
+  'health-daily-digest',
 ])

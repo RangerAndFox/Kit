@@ -5,7 +5,7 @@
  * and /status use, roll up the time-logging state, and DM the studio owner what
  * needs attention. Unlike the watchdog (which alerts only on a flip), it repeats
  * anything still wrong. When nothing needs attention it sends nothing; the run
- * itself is recorded as this job's heartbeat.
+ * itself is recorded as this job's heartbeat, and the watchdog alerts if it stops.
  *
  * Recipient uses the shared private KIT_HEALTH_CHANNEL_ID, falling back to
  * KIT_HEALTH_DIGEST_USER_ID/the owner. Silent no-op if SLACK_BOT_TOKEN is unset — the
@@ -18,6 +18,7 @@ import { runAllChecks } from '../health/run'
 import { loadRecentCheckins, reconcileParsedCheckins } from '../health/checkins-digest'
 import { summarizeCheckins, unavailableCheckinSummary } from '../health/digest'
 import { studioToday, studioDateLabel } from '../time/studio-date'
+import { recordCronAttempt, recordCronSuccess } from '../health/state'
 import { healthRecipient, reportHealth } from '../health/report-store'
 
 export const healthDailyDigest = inngest.createFunction(
@@ -30,6 +31,9 @@ export const healthDailyDigest = inngest.createFunction(
   },
   async ({ step, runId }) => {
     if (studioClosed()) return { skipped: 'studio-closed' }
+    await step.run('heartbeat-attempt', async () => {
+      try { await recordCronAttempt('health-daily-digest') } catch {}
+    })
     const recipient = healthRecipient()
 
     const snapshot = await step.run('health-snapshot-v2', async () => {
@@ -68,6 +72,8 @@ export const healthDailyDigest = inngest.createFunction(
         digest: { summary, dateLabel: studioDateLabel(now) } })
       return 'sent'
     })
+
+    await step.run('heartbeat-success', () => recordCronSuccess('health-daily-digest'))
 
     return {
       recipient,

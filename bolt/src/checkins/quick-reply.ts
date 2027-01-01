@@ -27,8 +27,14 @@ interface SplitEntry {
   harvest_project_id: number
   harvest_project_name: string
 }
-interface LoggedRow { id: string; check_in_date: string; origin?: string | null; parsed_entries: unknown }
+interface LoggedRow {
+  id: string; check_in_date: string; status: string; origin?: string | null
+  parsed_entries: unknown; harvest_entry_ids?: unknown
+}
 export interface LastSplit { checkinId: string; date: string; entries: SplitEntry[] }
+
+const hasHarvestHours = (row: { harvest_entry_ids?: unknown }) =>
+  Array.isArray(row.harvest_entry_ids) && row.harvest_entry_ids.length > 0
 
 /** The row's entries, if it is one complete, fully matched day. Pure. */
 function wholeDay(row: LoggedRow): { date: string; entries: SplitEntry[] } | null {
@@ -49,10 +55,12 @@ function wholeDay(row: LoggedRow): { date: string; entries: SplitEntry[] } | nul
 export function pickLastSplit(rows: LoggedRow[], today: string): LastSplit | null {
   const datesOf = (row: LoggedRow) => (Array.isArray(row.parsed_entries) ? row.parsed_entries : [])
     .map((e) => (e as SplitEntry)?.spentDate || row.check_in_date)
-  const latest = rows.flatMap(datesOf).filter((d) => d < today).sort().at(-1)
+  const latest = rows.filter((row) => row.status === 'logged').flatMap(datesOf).filter((d) => d < today).sort().at(-1)
   if (!latest || latest < ymdAddDays(today, -LOOKBACK_DAYS)) return null
-  const touching = rows.filter((row) => datesOf(row).includes(latest))
-  const day = touching.length === 1 ? wholeDay(touching[0]) : null
+  // Any other check-in holding hours for that day, logged or not, means this split isn't all of it.
+  const touching = rows.filter((row) => datesOf(row).includes(latest) ||
+    (row.check_in_date === latest && hasHarvestHours(row)))
+  const day = touching.length === 1 && touching[0].status === 'logged' ? wholeDay(touching[0]) : null
   return day ? { checkinId: touching[0].id, ...day } : null
 }
 
@@ -60,9 +68,9 @@ export function pickLastSplit(rows: LoggedRow[], today: string): LastSplit | nul
 export async function loadLastSplit(staffId: string, today: string): Promise<LastSplit | null> {
   const { data, error } = await createAdminClient()
     .from('daily_hours_checkins')
-    .select('id, check_in_date, origin, parsed_entries')
+    .select('id, check_in_date, status, origin, parsed_entries, harvest_entry_ids')
     .eq('staff_id', staffId)
-    .eq('status', 'logged')
+    .neq('status', 'skipped')
     .gte('check_in_date', ymdAddDays(today, -LOOKBACK_DAYS))
     .order('check_in_date', { ascending: false })
     .limit(20)
@@ -108,7 +116,7 @@ interface Tap {
 async function checkinForReminder(tap: Tap) {
   const { data, error } = await createAdminClient()
     .from('daily_hours_checkins')
-    .select('id, staff_id, status, check_in_date')
+    .select('id, staff_id, status, check_in_date, origin, harvest_entry_ids')
     .eq('slack_user_id', tap.actorSlackUserId)
     .eq('dm_channel_id', tap.channelId)
     .eq('dm_ts', tap.messageTs)
@@ -129,11 +137,16 @@ async function closeReminder(tap: Tap, text: string): Promise<void> {
 }
 
 const isOpen = (status: string) => status === 'sent' || status === 'nudged'
+/** "Fix what's missing" reopens the same check-in, with part of the day already in Harvest. */
+const isPartlyLogged = (row: { origin?: string | null; harvest_entry_ids?: unknown }) =>
+  row.origin === 'partial-retry' || hasHarvestHours(row)
+const PARTLY_LOGGED = 'Part of that day is already in Harvest. Send me just the missing time, like “3h on 2639”.'
 const ALREADY_ANSWERED = 'You’ve already answered that one, so I left it as it is.'
 
 export async function handleDayOff(tap: Tap): Promise<void> {
   const open = await checkinForReminder(tap)
   if (!open) { await say(tap, 'I couldn’t find that check-in. Reply “skip” and I’ll mark the day off.'); return }
+  if (isOpen(open.status) && isPartlyLogged(open)) { await say(tap, PARTLY_LOGGED); return }
   const { data: skipped, error } = await createAdminClient()
     .from('daily_hours_checkins')
     .update({ status: 'skipped', updated_at: new Date().toISOString() })
@@ -150,11 +163,12 @@ export async function handleSameAgain(tap: Tap & { sourceCheckinId: string; acti
   const open = await checkinForReminder(tap)
   if (!open) { await say(tap, 'I couldn’t find that check-in. Reply with your hours and I’ll log them.'); return }
   if (!isOpen(open.status)) { await say(tap, ALREADY_ANSWERED); return }
+  if (isPartlyLogged(open)) { await say(tap, PARTLY_LOGGED); return }
 
   // The split must still be this person's own logged day.
   const { data: source, error: sourceError } = await sb
     .from('daily_hours_checkins')
-    .select('id, check_in_date, origin, parsed_entries')
+    .select('id, check_in_date, status, origin, parsed_entries')
     .eq('id', tap.sourceCheckinId)
     .eq('staff_id', open.staff_id)
     .eq('status', 'logged')
