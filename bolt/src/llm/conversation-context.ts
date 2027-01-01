@@ -71,6 +71,8 @@ function blockText(value: unknown, out: string[] = []): string[] {
 const LINE_BREAKS = /[\r\n\v\f\u0085\u2028\u2029]+/g
 /** Only Kit's renderer may start a line, so a message can't forge another speaker. */
 const oneLine = (value: string) => value.replace(LINE_BREAKS, ' ')
+/** Apps and people choose their own names, so drop anything that could end the label or read as "Kit (you)". */
+const plainName = (value: string) => oneLine(value).replace(/[[\]():："]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60)
 const indented = (value: string) => value.replace(LINE_BREAKS, '\n    | ')
 
 function fileNames(message: SlackMessage | undefined): string {
@@ -95,13 +97,13 @@ export function renderMessages(
     const who = isKit(message, opts.kitId)
       ? 'Kit (you)'
       : message.bot_id
-        ? `${message.username || message.bot_profile?.name || 'Another app'} (app)`
-        : opts.names.get(message.user || '') || `<@${message.user}>`
+        ? `App "${plainName(message.username || message.bot_profile?.name || '') || 'unnamed'}"`
+        : plainName(opts.names.get(message.user || '') || '') || `<@${message.user}>`
     const when = new Date(Number(message.ts) * 1000).toLocaleString('en-US', {
       timeZone: checkinTimezone(), weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
     })
     const replies = message.reply_count ? ` (${message.reply_count} replies in its thread)` : ''
-    return [`[${when}] ${oneLine(who)}: ${indented(body)}${files}${replies}`]
+    return [`[${when}] ${who}: ${indented(body)}${files}${replies}`]
   })
 }
 
