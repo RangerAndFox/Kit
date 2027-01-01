@@ -39,11 +39,18 @@ export function collisionModal(row: UploadApproval, children: Child[]): ModalVie
   }
 }
 
+/** What became of the file once the duplicate name was settled. */
+const outcomes: Record<string,string> = {
+  approved: 'is on its way to Frame.io.', uploading: 'is on its way to Frame.io.', complete: 'is on Frame.io.',
+  skipped: 'wasn’t sent.', superseded: 'was replaced by a newer file, so this one wasn’t sent.',
+  needs_review: 'may not have uploaded properly. Check Frame.io before sending it again.',
+}
+
 export function collisionCard(row: UploadApproval): { text: string; blocks: KnownBlock[] } {
   const waiting = row.state === 'collision'
   const text = waiting
     ? `${row.approved_name} has the same name as a file already on Frame.io. Add it as a new version, or keep both?`
-    : `${row.approved_name}: all set.`
+    : `${row.approved_name} ${outcomes[row.state] || 'no longer needs a choice from you.'}`
   const blocks: KnownBlock[] = [{ type: 'section', text: { type: 'plain_text', text } }]
   if (waiting) blocks.push({ type: 'actions', elements: [{ type: 'button', action_id: 'kit_frame_collision_review', value: row.id, text: { type: 'plain_text', text: 'Choose' }, style: 'primary' }] })
   return { text, blocks }
