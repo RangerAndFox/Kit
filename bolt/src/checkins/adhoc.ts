@@ -60,7 +60,7 @@ export async function handleAdhocHoursEntry(opts: {
     await app.client.chat.postMessage({
       channel: channelId,
       text:
-        ":wave: I don't have you in the staff directory yet — ask an admin to run the staff sync and set your role.",
+        'You’re not in my staff list yet, so I can’t log hours for you. A producer can get you added.',
     })
     return true
   }
@@ -68,7 +68,7 @@ export async function handleAdhocHoursEntry(opts: {
     await app.client.chat.postMessage({
       channel: channelId,
       text:
-        ":warning: You're in the directory but not mapped to a Harvest user. Ask an admin to check your email matches Harvest.",
+        'I can’t find your Harvest account. Ask a producer to check that your Slack and Harvest emails match.',
     })
     return true
   }
@@ -79,7 +79,7 @@ export async function handleAdhocHoursEntry(opts: {
     await app.client.chat.postMessage({
       channel: channelId,
       text:
-        ":lock: Hours logging through Kit is only enabled for in-house employees right now. Log freelance hours directly in Harvest.",
+        'I can only log hours for in-house staff right now. Please add yours in Harvest.',
     })
     return true
   }
@@ -100,7 +100,7 @@ export async function handleAdhocHoursEntry(opts: {
     console.warn(`[adhoc-hours] parse failed: ${err.message}`)
     await app.client.chat.postMessage({
       channel: channelId,
-      text: ":thinking_face: I couldn't parse that. Try _'4h on Rayfin'_.",
+      text: 'I didn’t catch that. Something like “4h on Rayfin” works.',
     })
     return true
   }
@@ -153,7 +153,7 @@ export async function handleAdhocHoursEntry(opts: {
     console.warn(`[adhoc-hours] insert failed: ${error?.message}`)
     await app.client.chat.postMessage({
       channel: channelId,
-      text: ":warning: Something went wrong saving your entry. Try again in a moment.",
+      text: 'Those hours didn’t save. Please send them once more.',
     })
     return true
   }

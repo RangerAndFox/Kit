@@ -11,11 +11,11 @@ export interface ArchiveProjectOption {
 export function buildArchiveProjectCard(options: ArchiveProjectOption[], inferred?: ArchiveProjectOption | null): any {
   if (inferred) {
     return {
-      text: `Prepare ${inferred.label} for the Ranger & Fox archive`,
+      text: `Archive ${inferred.label}?`,
       blocks: [
-        { type: 'section', text: { type: 'mrkdwn', text: `:package: *Archive & publish a project*\nPrepare *${inferred.label}* for the Ranger & Fox archive. Every external destination remains a draft or unlisted until a human publishes it.` } },
+        { type: 'section', text: { type: 'mrkdwn', text: `Archive *${inferred.label}*? I’ll prepare the website, Vimeo and social drafts for you to review. Nothing gets published.` } },
         { type: 'actions', elements: [
-          { type: 'button', style: 'primary', text: { type: 'plain_text', text: 'Prepare archive' }, action_id: 'kit_open_archive_modal', value: inferred.id },
+          { type: 'button', style: 'primary', text: { type: 'plain_text', text: 'Archive' }, action_id: 'kit_open_archive_modal', value: inferred.id },
           { type: 'button', text: { type: 'plain_text', text: 'Cancel' }, action_id: 'kit_archive_cancel_picker', value: 'cancel' },
         ] },
       ],
@@ -26,12 +26,12 @@ export function buildArchiveProjectCard(options: ArchiveProjectOption[], inferre
     value: option.id,
   }))
   return {
-    text: 'Choose a project to archive and publish',
+    text: 'Which project do you want to archive?',
     blocks: selectOptions.length ? [
-      { type: 'section', text: { type: 'mrkdwn', text: ':package: *Archive & publish a project*\nChoose an existing Kit project. The form will be prefilled and all external outputs will remain drafts or unlisted.' } },
+      { type: 'section', text: { type: 'mrkdwn', text: 'Which project do you want to archive? I’ll prepare drafts for you to review. Nothing gets published.' } },
       { type: 'actions', elements: [{ type: 'static_select', action_id: 'kit_pick_archive_project', placeholder: { type: 'plain_text', text: 'Select a project' }, options: selectOptions }] },
     ] : [
-      { type: 'section', text: { type: 'mrkdwn', text: ':grey_question: Kit could not find an eligible project to archive.' } },
+      { type: 'section', text: { type: 'mrkdwn', text: 'There aren’t any projects ready to archive.' } },
     ],
   }
 }
@@ -67,7 +67,7 @@ export function buildArchiveModal(opts: {
     submit: { type: 'plain_text', text: 'Review Archive' },
     close: { type: 'plain_text', text: 'Cancel' },
     blocks: [
-      { type: 'section', text: { type: 'mrkdwn', text: `*${plain(s.projectNumber)} — ${plain(s.client)} — ${plain(s.projectName)}*\nKit prefilled the writing from approved project context. Review every field. External outputs remain drafts or unlisted.` } },
+      { type: 'section', text: { type: 'mrkdwn', text: `*${plain(s.projectNumber)} — ${plain(s.client)} — ${plain(s.projectName)}*\nI’ve drafted the copy. Check it over and change anything that’s off.` } },
       ...(opts.draftNotice ? [{ type: 'context', elements: [{ type: 'mrkdwn', text: opts.draftNotice }] }] : []),
       ...(detected ? [{ type: 'context', elements: [{ type: 'mrkdwn', text: `*Detected delivery videos:*\n${detected}` }] }] : []),
       { type: 'input', block_id: 'source_video', label: { type: 'plain_text', text: 'Dropbox source video' }, hint: { type: 'plain_text', text: 'Use the full Dropbox path to the approved final video.' }, element: { type: 'plain_text_input', action_id: 'val', ...(opts.sourceVideoPath ? { initial_value: opts.sourceVideoPath } : {}), placeholder: { type: 'plain_text', text: '/production/2026/…/09_Outgoing/02_Delivery/final.mp4' } } },
@@ -97,8 +97,7 @@ export function buildArchiveLoadingModal(projectId: string, channelId: string): 
     title: { type: 'plain_text', text: 'Archive Project' },
     close: { type: 'plain_text', text: 'Cancel' },
     blocks: [
-      { type: 'section', text: { type: 'mrkdwn', text: ':hourglass_flowing_sand: *Kit is drafting the archive package…*\nGathering approved project context, verified credits, delivery media, website copy, and social copy.' } },
-      { type: 'context', elements: [{ type: 'mrkdwn', text: 'Financial, contact, legal, credential, and private-feedback details are excluded.' }] },
+      { type: 'section', text: { type: 'mrkdwn', text: 'Drafting the copy and finding the final video. This takes a few seconds.' } },
     ],
   }
 }
@@ -110,7 +109,7 @@ export function buildArchiveLoadingErrorModal(projectId: string, channelId: stri
     private_metadata: JSON.stringify({ projectId, channelId }),
     title: { type: 'plain_text', text: 'Archive Project' },
     close: { type: 'plain_text', text: 'Close' },
-    blocks: [{ type: 'section', text: { type: 'mrkdwn', text: `:warning: *Kit couldn't prepare the archive form.*\n${String(message || 'Unknown error').slice(0, 2500)}` } }],
+    blocks: [{ type: 'section', text: { type: 'mrkdwn', text: String(message || 'I couldn’t prepare the archive form. Please try again in a minute.').slice(0, 2500) } }],
   }
 }
 
@@ -134,7 +133,7 @@ export function buildArchiveConfirmationCard(job: ArchiveJob): any {
         { type: 'mrkdwn', text: `*Source video*\n\`${job.source_video_path}\`` },
         { type: 'mrkdwn', text: `*Destinations*\n${job.destinations.map((d) => destinationLabels[d]).join('\n')}` },
       ] },
-      { type: 'section', text: { type: 'mrkdwn', text: ':lock: *Draft-only safeguard:* Vimeo will be unlisted; WordPress and social posts remain drafts; the Behance worker can save a draft but cannot publish.' } },
+      { type: 'section', text: { type: 'mrkdwn', text: 'Everything stays a draft or unlisted until someone publishes it.' } },
       { type: 'actions', elements: [
         { type: 'button', style: 'primary', text: { type: 'plain_text', text: 'Start archive' }, action_id: 'kit_archive_confirm', value: job.id, confirm: { title: { type: 'plain_text', text: 'Start archive job?' }, text: { type: 'mrkdwn', text: 'Kit will create private/unlisted assets and drafts. Nothing will be published publicly.' }, confirm: { type: 'plain_text', text: 'Start' }, deny: { type: 'plain_text', text: 'Go back' } } },
         { type: 'button', text: { type: 'plain_text', text: 'Cancel' }, action_id: 'kit_archive_cancel', value: job.id },

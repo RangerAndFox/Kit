@@ -175,7 +175,7 @@ export async function handleParsedCheckinText(opts: {
     await opts.app.client.chat
       .postMessage({
         channel: opts.responseChannelId || opts.slackUserId,
-        text: "I don't have a pending hours check-in to confirm right now.",
+        text: 'There aren’t any hours waiting to be logged.',
       })
       .catch(() => {})
     return true
@@ -378,9 +378,9 @@ export function buildConfirmBlocks(opts: {
     }
     if (e.resolution === 'ambiguous') {
       const opts = (e.candidates || []).map((c) => c.name).join(' / ')
-      return `• *${e.hours}h* — _"${e.projectQuery}"_ ⚠️ multiple matches: ${opts}`
+      return `• *${e.hours}h* — “${e.projectQuery}” could be ${opts}`
     }
-    return `• *${e.hours}h* — _"${e.projectQuery}"_ ❌ no Harvest project matched`
+    return `• *${e.hours}h* — “${e.projectQuery}” isn’t a project I can find`
   }
   const byDate = new Map<string, ParsedEntry[]>()
   for (const entry of entries) {
@@ -404,34 +404,27 @@ export function buildConfirmBlocks(opts: {
       type: 'section',
       text: {
         type: 'mrkdwn',
-        text: `*Logging to Harvest:*\n\n${datedLines.join('\n')}`,
+        text: `${allMatched ? 'Ready to log:' : 'I couldn’t place everything:'}\n\n${datedLines.join('\n')}`,
       },
     },
-    {
+    ...(allMatched ? [] : [{
       type: 'context',
-      elements: [
-        {
-          type: 'mrkdwn',
-          text: allMatched
-            ? 'Tap the button or reply *yes* to log it — *redo* to start over.'
-            : 'Reply *redo* to start over, then resend your hours.',
-        },
-      ],
-    },
+      elements: [{ type: 'mrkdwn', text: 'Tap Change, then send them again with the project number.' }],
+    }]),
     {
       type: 'actions',
       elements: allMatched
         ? [
             {
               type: 'button',
-              text: { type: 'plain_text', text: '✅ Confirm & log' },
+              text: { type: 'plain_text', text: 'Log it' },
               style: 'primary',
               action_id: 'checkin_confirm',
               value: checkinId,
             },
             {
               type: 'button',
-              text: { type: 'plain_text', text: '✏️ Redo' },
+              text: { type: 'plain_text', text: 'Change' },
               action_id: 'checkin_redo',
               value: checkinId,
             },
@@ -439,7 +432,7 @@ export function buildConfirmBlocks(opts: {
         : [
             {
               type: 'button',
-              text: { type: 'plain_text', text: '✏️ Try again' },
+              text: { type: 'plain_text', text: 'Change' },
               action_id: 'checkin_redo',
               value: checkinId,
             },
@@ -508,7 +501,7 @@ export async function handleCheckinReply(opts: {
     if (!skipped?.length) return true
     await app.client.chat.postMessage({
       channel: open.dm_channel_id,
-      text: ':+1: Marked as skipped. Talk tomorrow.',
+      text: 'Day off. Nothing to log.',
     })
     return true
   }
@@ -526,7 +519,7 @@ export async function handleCheckinReply(opts: {
     await app.client.chat.postMessage({
       channel: open.dm_channel_id,
       text:
-        ":thinking_face: I couldn't parse that. Try a format like: _'Tuesday the 8th: 4h on Rayfin, 2h on IQ Sizzle'_ — or reply `skip`.",
+        'I didn’t catch that. Something like “Tuesday: 4h Rayfin, 2h IQ Sizzle” works.',
     })
     return true
   }
@@ -580,7 +573,7 @@ export async function handleCheckinReply(opts: {
     await reopen()
     await app.client.chat.postMessage({
       channel: open.dm_channel_id,
-      text: ":warning: I parsed those hours but couldn't save the confirmation. Please resend them once.",
+      text: 'Those hours didn’t save. Please send them once more.',
     })
     return true
   }

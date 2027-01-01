@@ -46,7 +46,7 @@ describe('check-in reply ownership', () => {
     expect(await handleCheckinReply({ app, open, replyText: 'skip', replyTs: '200.1' })).toBe(true)
     expect(update).toHaveBeenCalledWith(expect.objectContaining({ status: 'skipped' }))
     expect(eq.mock.results[0].value.eq).toHaveBeenCalledWith('status', 'replied')
-    expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining('Marked as skipped') }))
+    expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining('Day off') }))
     expect(model).not.toHaveBeenCalled()
   })
   it('ignores a hallucinated skip from the hours parser and reopens the check-in', async () => {

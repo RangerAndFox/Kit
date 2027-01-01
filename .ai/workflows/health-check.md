@@ -11,10 +11,12 @@ not write to Harvest or mutate state. Any remediation is a separate, confirmed
 action (see "If something is red").
 
 Kit runs an automated version of this itself: the `healthDailyDigest` Inngest
-cron (`src/lib/inngest/health-digest.ts`) DMs the owner a one-glance digest at
-09:00 America/New_York — the same probes plus the time-logging roll-up below.
+cron (`src/lib/inngest/health-digest.ts`) DMs the owner at 09:00
+America/New_York when something needs attention — the same probes plus the
+time-logging roll-up below. No DM means nothing was wrong or the job didn't run;
+the Inngest run history tells the two apart.
 This runbook is the deeper manual pass (for when the digest flags something, or
-for an on-demand check); the digest is the daily heartbeat.
+for an on-demand check); the digest only speaks up about problems.
 
 ## What to check
 

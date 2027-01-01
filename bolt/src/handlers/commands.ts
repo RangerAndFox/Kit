@@ -18,7 +18,7 @@ import { buildStoryboardModal } from '../../../src/lib/storyboard/modal'
 import { stashIntake } from '../../../src/lib/storyboard/stash'
 import { dispatch } from '../../../src/lib/inngest/agents/registry'
 import { sendNewProjectIntake } from './newproject-intake'
-import { buildUpdateProjectCardForContext } from './interactions'
+import { buildUpdateProjectCardForContext, openUpdateProjectForm } from './interactions'
 import { buildOnboardModal } from '../onboarding/modal'
 import { canOnboard } from '../onboarding/permissions'
 import { handleNoteMessage } from '../notes/handler'
@@ -29,7 +29,7 @@ import { setWorkerOptOut, setWorkerOptIn, listProfiles } from '../../../src/lib/
 import { listAeRenders, getAeRenderStatus } from '../../../src/lib/delivery/ae-storage'
 import { buildRenderModal } from '../delivery/render-modal'
 import { handlePilotCommand } from './pilots'
-import { buildArchiveCardForContext } from '../archive/handlers'
+import { archiveNotice, buildArchiveCardForContext } from '../archive/handlers'
 import { dashboardBaseUrl } from './dashboard-card'
 import { buildProjectDeletionCardForContext } from '../project-deletion/handlers'
 import { registerKitCommand } from './command-dispatch'
@@ -56,6 +56,12 @@ async function resolveCommandUser(client: any, workspaceId: string, slackUserId:
     console.warn('[Bolt] resolveCommandUser users.info failed:', err?.data?.error || err?.message)
   }
   return (await resolveUserContext(workspaceId, slackUserId, email)) ?? failsafeArtistContext(workspaceId, slackUserId)
+}
+
+/** The missing setting goes to the log; the person gets plain words. */
+function setupIncomplete(setting: string): string {
+  console.error(`[Bolt] ${setting} is not set`)
+  return 'My setup isn’t finished for that yet, so nothing happened. Ask an admin to check Kit’s settings.'
 }
 
 export function registerCommandHandlers(app: App) {
@@ -88,7 +94,7 @@ export function registerCommandHandlers(app: App) {
         await ack()
         const workspaceId = process.env.KIT_DEFAULT_WORKSPACE_ID
         if (!workspaceId) {
-          await respond({ response_type: 'ephemeral', text: 'KIT_DEFAULT_WORKSPACE_ID is not set.' })
+          await respond({ response_type: 'ephemeral', text: setupIncomplete('KIT_DEFAULT_WORKSPACE_ID') })
           break
         }
         const user = await resolveCommandUser(client, workspaceId, command.user_id)
@@ -128,7 +134,7 @@ export function registerCommandHandlers(app: App) {
           console.error('[Bolt] newproject card post failed:', err.data?.error || err.message)
           await respond({
             response_type: 'ephemeral',
-            text: `Couldn't post the new-project card: ${err.data?.error || err.message}`,
+            text: 'I couldn’t open the new project form. Please try again in a minute.',
           })
         }
         break
@@ -147,12 +153,20 @@ export function registerCommandHandlers(app: App) {
             channelId: command.channel_id,
             client,
           })
+          // Already on a project's channel: go straight to its form.
+          const button = (card.blocks as Array<{ elements?: Array<{ action_id?: string; value?: string }> }>)
+            .flatMap((block) => block.elements || [])
+            .find((element) => element.action_id === 'kit_open_updateproject_modal')
+          if (button?.value && await openUpdateProjectForm(app, button.value, {
+            user: { id: command.user_id }, team: { id: command.team_id },
+            channel: { id: command.channel_id }, trigger_id: command.trigger_id,
+          }, client)) break
           await client.chat.postMessage(card)
         } catch (err: any) {
           console.error('[Bolt] update card post failed:', err.data?.error || err.message)
           await respond({
             response_type: 'ephemeral',
-            text: `Couldn't post the update card: ${err.data?.error || err.message}`,
+            text: 'I couldn’t open the update form. Please try again in a minute.',
           })
         }
         break
@@ -173,7 +187,7 @@ export function registerCommandHandlers(app: App) {
           // never appear in a shared channel merely because the command was run there.
           await respond({ response_type: 'ephemeral', ...card })
         } catch (err: any) {
-          await respond({ response_type: 'ephemeral', text: `Couldn't open archive publishing: ${err.message}` })
+          await respond({ response_type: 'ephemeral', text: archiveNotice(err, 'I couldn’t open the archive form. Please try again in a minute.') })
         }
         break
       }
@@ -223,7 +237,7 @@ export function registerCommandHandlers(app: App) {
           console.error('[Bolt] onboard views.open failed:', err.data?.error || err.message)
           await respond({
             response_type: 'ephemeral',
-            text: `Couldn't open the onboarding form: ${err.data?.error || err.message}`,
+            text: 'I couldn’t open the onboarding form. Please try again in a minute.',
           })
         }
         break
@@ -268,7 +282,7 @@ export function registerCommandHandlers(app: App) {
           console.error('[Bolt] status command error:', err)
           await respond({
             response_type: 'ephemeral',
-            text: `Error looking up status: ${err.message}`,
+            text: 'I couldn’t look that up. Please try again in a minute.',
           })
         }
         break
@@ -279,7 +293,7 @@ export function registerCommandHandlers(app: App) {
         await ack()
         const workspaceId = process.env.KIT_DEFAULT_WORKSPACE_ID
         if (!workspaceId) {
-          await respond({ response_type: 'ephemeral', text: 'KIT_DEFAULT_WORKSPACE_ID is not set.' })
+          await respond({ response_type: 'ephemeral', text: setupIncomplete('KIT_DEFAULT_WORKSPACE_ID') })
           break
         }
         const user = await resolveCommandUser(client, workspaceId, command.user_id)
@@ -316,7 +330,7 @@ export function registerCommandHandlers(app: App) {
           console.error('[Bolt] /kit deliver failed:', err.data?.error || err.message)
           await respond({
             response_type: 'ephemeral',
-            text: `Couldn't open delivery modal: ${err.data?.error || err.message}`,
+            text: 'I couldn’t open the delivery form. Please try again in a minute.',
           })
         }
         break
@@ -333,9 +347,10 @@ export function registerCommandHandlers(app: App) {
               view: buildCreateProfileModal() as View,
             })
           } catch (err: any) {
+            console.error('[Bolt] command failed:', err)
             await respond({
               response_type: 'ephemeral',
-              text: `Couldn't open profile-creation modal: ${err.data?.error || err.message}`,
+              text: 'I couldn’t open the profile form. Please try again in a minute.',
             })
           }
         } else {
@@ -406,7 +421,7 @@ export function registerCommandHandlers(app: App) {
           })
         } catch (err: any) {
           console.error('[Bolt] /kit render failed:', err.data?.error || err.message)
-          await respond({ response_type: 'ephemeral', text: `Couldn't open the render modal: ${err.data?.error || err.message}` })
+          await respond({ response_type: 'ephemeral', text: 'I couldn’t open the render form. Please try again in a minute.' })
         }
         break
       }
@@ -535,7 +550,7 @@ export function registerCommandHandlers(app: App) {
         if (!workspaceId) {
           await respond({
             response_type: 'ephemeral',
-            text: ':warning: `KIT_DEFAULT_WORKSPACE_ID` is not set — set it in Railway before running `/kit brain`.',
+            text: setupIncomplete('KIT_DEFAULT_WORKSPACE_ID'),
           })
           break
         }
@@ -620,7 +635,7 @@ export function registerCommandHandlers(app: App) {
           console.error('[Bolt] /kit brain failed:', err.data?.error || err.message)
           await respond({
             response_type: 'ephemeral',
-            text: `Brain failed: ${err.data?.error || err.message}`,
+            text: 'I couldn’t open the project notes. Please try again in a minute.',
           })
         }
         break
@@ -631,7 +646,7 @@ export function registerCommandHandlers(app: App) {
         await ack()
         const workspaceId = process.env.KIT_DEFAULT_WORKSPACE_ID
         if (!workspaceId) {
-          await respond({ response_type: 'ephemeral', text: ':warning: `KIT_DEFAULT_WORKSPACE_ID` is not set.' })
+          await respond({ response_type: 'ephemeral', text: setupIncomplete('KIT_DEFAULT_WORKSPACE_ID') })
           break
         }
         const caller = await resolveCommandUser(client, workspaceId, command.user_id)
@@ -703,7 +718,7 @@ export function registerCommandHandlers(app: App) {
         await ack()
         const workspaceId = process.env.KIT_DEFAULT_WORKSPACE_ID
         if (!workspaceId) {
-          await respond({ response_type: 'ephemeral', text: ':warning: `KIT_DEFAULT_WORKSPACE_ID` is not set.' })
+          await respond({ response_type: 'ephemeral', text: setupIncomplete('KIT_DEFAULT_WORKSPACE_ID') })
           break
         }
         const caller = await resolveCommandUser(client, workspaceId, command.user_id)
@@ -786,7 +801,7 @@ export function registerCommandHandlers(app: App) {
         await ack()
         const workspaceId = process.env.KIT_DEFAULT_WORKSPACE_ID
         if (!workspaceId) {
-          await respond({ response_type: 'ephemeral', text: ':warning: `KIT_DEFAULT_WORKSPACE_ID` is not set.' })
+          await respond({ response_type: 'ephemeral', text: setupIncomplete('KIT_DEFAULT_WORKSPACE_ID') })
           break
         }
         const caller = await resolveCommandUser(client, workspaceId, command.user_id)
@@ -841,7 +856,7 @@ export function registerCommandHandlers(app: App) {
         await ack()
         const workspaceId = process.env.KIT_DEFAULT_WORKSPACE_ID
         if (!workspaceId) {
-          await respond({ response_type: 'ephemeral', text: ':warning: `KIT_DEFAULT_WORKSPACE_ID` is not set.' })
+          await respond({ response_type: 'ephemeral', text: setupIncomplete('KIT_DEFAULT_WORKSPACE_ID') })
           break
         }
         const caller = await resolveCommandUser(client, workspaceId, command.user_id)
@@ -850,7 +865,7 @@ export function registerCommandHandlers(app: App) {
           break
         }
         if (!process.env.KIT_TEAM_CHANNEL_ID) {
-          await respond({ response_type: 'ephemeral', text: ':warning: `KIT_TEAM_CHANNEL_ID` is not set — nowhere to post.' })
+          await respond({ response_type: 'ephemeral', text: setupIncomplete('KIT_TEAM_CHANNEL_ID') })
           break
         }
         try {
@@ -864,7 +879,7 @@ export function registerCommandHandlers(app: App) {
           })
         } catch (err: any) {
           console.error('[Bolt] /kit meme failed:', err?.message || err)
-          await respond({ response_type: 'ephemeral', text: `Meme post failed: ${err?.message || err}` })
+          await respond({ response_type: 'ephemeral', text: 'I couldn’t post the meme. Please try again in a minute.' })
         }
         break
       }
@@ -874,7 +889,7 @@ export function registerCommandHandlers(app: App) {
         await ack()
         const workspaceId = process.env.KIT_DEFAULT_WORKSPACE_ID
         if (!workspaceId) {
-          await respond({ response_type: 'ephemeral', text: ':warning: `KIT_DEFAULT_WORKSPACE_ID` is not set.' })
+          await respond({ response_type: 'ephemeral', text: setupIncomplete('KIT_DEFAULT_WORKSPACE_ID') })
           break
         }
         const caller = await resolveCommandUser(client, workspaceId, command.user_id)
@@ -950,7 +965,7 @@ export function registerCommandHandlers(app: App) {
           console.error('[Bolt] /kit note failed:', err.data?.error || err.message)
           await respond({
             response_type: 'ephemeral',
-            text: `Note failed: ${err.data?.error || err.message}`,
+            text: 'I couldn’t save that note. Please try again in a minute.',
           })
         }
         break
@@ -1059,7 +1074,7 @@ export function registerCommandHandlers(app: App) {
       console.error('[Bolt] storyboard views.open failed:', err.data?.error || err.message)
       await respond({
         response_type: 'ephemeral',
-        text: `Couldn't open the storyboard form: ${err.data?.error || err.message}`,
+        text: 'I couldn’t open the storyboard form. Please try again in a minute.',
       })
     }
   })

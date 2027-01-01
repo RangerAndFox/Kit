@@ -60,9 +60,9 @@ test('healthy read has no extra request or wait', async () => {
 test('monitor-only outage is not worded as a failed job; mixed failures stay visible', () => {
   const monitor = { key: 'cron:telemetry', label: 'Cron monitoring', ok: false }
   const text = healthAlertText({ downed: [monitor], recovered: [] })
-  assert.match(text, /monitoring unavailable/); assert.doesNotMatch(text, /something went down/)
+  assert.match(text, /can’t check/); assert.doesNotMatch(text, /stopped working/)
   const mixed = healthAlertText({ downed: [monitor, { key: 'worker', label: 'Worker', ok: false }], recovered: [] })
-  assert.match(mixed, /something went down/); assert.match(mixed, /Worker/)
+  assert.match(mixed, /Worker\* stopped working/)
   assert.match(healthAlertText({ downed: [], recovered: [{ ...monitor, ok: true }] }), /recovered/)
 })
 
@@ -87,8 +87,8 @@ test('two registration timeouts report unknown and preserve real worker failures
 test('unknown Supabase status is warning-only; a later confirmed failure escalates', () => {
   const unknown = { key: 'supabase', label: 'Supabase', ok: false, unknown: true }
   const initial = diffHealth({}, [unknown])
-  assert.doesNotMatch(healthAlertText(initial), /something went down|:red_circle:/)
-  assert.match(healthAlertText(initial), /status is unknown/)
+  assert.doesNotMatch(healthAlertText(initial), /stopped working|:red_circle:/)
+  assert.match(healthAlertText(initial), /can’t check/)
   assert.equal(diffHealth({ supabase: 'unknown' }, [unknown]).downed.length, 0)
   assert.equal(diffHealth({ supabase: 'unknown' }, [{ ...unknown, unknown: false }]).downed.length, 1)
   assert.equal(diffHealth({ supabase: 'unknown' }, [{ ...unknown, unknown: false, ok: true }]).recovered.length, 1)

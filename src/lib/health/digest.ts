@@ -2,12 +2,9 @@
  * Daily health digest — pure formatting + check-in roll-up (unit-tested).
  *
  * The watchdog (`health-cron.ts`) only speaks up on a state *flip*. This digest
- * is the opposite: a once-a-day "here's where Kit stands" DM, sent even when
- * everything is green, so a slow-burn problem (a backlog quietly growing) is
- * visible before it becomes an incident. The time-logging section is always
- * shown and always first among the details — it is the failure class Kit exists
- * to never repeat (migration 048: confirms silently failed, no hours reached
- * Harvest).
+ * repeats what is still wrong once a day, so a slow-burn problem (a backlog
+ * quietly growing) is visible before it becomes an incident. It says nothing
+ * when nothing needs attention.
  *
  * Everything here is pure so it can be tested without Slack or Supabase.
  */
@@ -201,94 +198,36 @@ export function checkinsUrgent(s: CheckinSummary): boolean {
   )
 }
 
-const INTEGRATION_ORDER = ['dropbox', 'frameio', 'harvest', 'supabase', 'google']
-
 /**
- * Render the Slack (mrkdwn) digest. Pure: give it the check results, the
- * check-in roll-up, and a human date label; it returns the message text.
+ * Render the Slack (mrkdwn) digest, or null when nothing needs attention. Pure.
+ * Waiting confirmations count as worth a line, because hours are still unlogged.
  */
-export function formatHealthDigest(
-  checks: CheckResult[],
-  checkins: CheckinSummary,
-  dateLabel: string,
-): string {
-  const integrations = checks.filter((c) => !c.key.startsWith('cron:'))
-  const monitoring = checks.filter((c) => ['cron:telemetry', 'cron:configuration'].includes(c.key))
-  const crons = checks.filter((c) => c.key.startsWith('cron:') && !monitoring.includes(c))
-  const downInteg = integrations.filter((c) => !c.ok)
-  const downCron = crons.filter((c) => !c.ok)
-  const blind = monitoring.filter((c) => !c.ok)
-  const timeUrgent = checkinsUrgent(checkins)
-  const issues = downInteg.length + downCron.length + blind.length + (timeUrgent ? 1 : 0)
-  const confirmedFailure = [...downInteg, ...downCron].some(c => !c.unknown) || timeUrgent
-
-  const head =
-    issues === 0
-      ? `:white_check_mark: *Kit health — ${dateLabel}* — all systems go.`
-      : `${confirmedFailure ? ':rotating_light:' : ':warning:'} *Kit health — ${dateLabel}* — ${issues} ${issues === 1 ? 'issue' : 'issues'}.`
-
-  const lines: string[] = [head, '']
-
-  // Integrations
-  if (downInteg.length === 0) {
-    const names = integrations
-      .slice()
-      .sort((a, b) => INTEGRATION_ORDER.indexOf(a.key) - INTEGRATION_ORDER.indexOf(b.key))
-      .map((c) => c.label)
-    lines.push(`*Integrations:* ${names.join(', ')} — all up.`)
-  } else {
-    lines.push('*Integrations:*')
-    for (const c of downInteg) lines.push(`  ${c.unknown ? ':warning:' : ':red_circle:'} *${c.label}* — ${c.detail || (c.unknown ? 'status unknown' : 'failing')}`)
-    const upCount = integrations.length - downInteg.length
-    if (upCount > 0) lines.push(`  (${upCount} other${upCount === 1 ? '' : 's'} up)`)
-  }
-
-  // Crons
-  if (blind.some(c => c.key === 'cron:telemetry')) {
-    lines.push('*Crons:* outcomes unknown — heartbeat data could not be read.')
-  } else if (downCron.length === 0) {
-    lines.push(`*Crons:* ${crons.length}/${crons.length} fresh.`)
-  } else {
-    lines.push('*Crons:*')
-    for (const c of downCron) lines.push(`  :red_circle: *${c.label}* — ${c.detail || 'stale'}`)
-  }
-  if (blind.length) {
-    lines.push('*Monitoring:*')
-    for (const c of blind) lines.push(`  :warning: *${c.label}* — ${c.detail || 'unavailable'}`)
-    lines.push('An unavailable check does not confirm a service or job failure.')
-  }
-
-  // Time logging — always shown, always emphasised.
-  lines.push(formatTimeLoggingLine(checkins))
-
-  return lines.join('\n')
+export function formatHealthDigest(checks: CheckResult[], checkins: CheckinSummary, dateLabel: string): string | null {
+  const blind = (c: CheckResult) => c.unknown || ['cron:telemetry', 'cron:configuration'].includes(c.key)
+  const down = checks.filter((c) => !c.ok)
+  const why = (c: CheckResult) => (c.detail ? ` (${c.detail})` : '')
+  const lines = [
+    ...down.filter((c) => !blind(c)).map((c) => c.key.startsWith('cron:')
+      ? `• *${c.label}* hasn’t run when it should have${why(c)}.`
+      : `• *${c.label}* isn’t working${why(c)}.`),
+    ...down.filter(blind).map((c) => `• I couldn’t check *${c.label}*${why(c)}. It may be fine.`),
+    ...timeLoggingLines(checkins).map((line) => `• ${line}`),
+  ]
+  if (!lines.length) return null
+  const head = lines.length === 1 ? 'One thing needs a look' : `${lines.length} things need a look`
+  return [`*${head}, ${dateLabel}*`, ...lines].join('\n')
 }
 
-function formatTimeLoggingLine(s: CheckinSummary): string {
-  if (s.unavailable) {
-    return `*Time logging:* :rotating_light: check-in data could not be read — the daily_hours_checkins query failed. This can mask stuck or unlogged hours; investigate before trusting the rest.`
-  }
-  if (checkinsUrgent(s)) {
-    const parts: string[] = []
-    if (s.failed) parts.push(`${s.failed} confirmation${s.failed === 1 ? '' : 's'} failed before anything logged`)
-    if (s.stuckLogging) parts.push(`${s.stuckLogging} stuck in 'logging' (migration-048 signature)`)
-    if (s.loggedWithoutIds) parts.push(`${s.loggedWithoutIds} logged with no Harvest id`)
-    if (s.harvestIdButStuck) parts.push(`${s.harvestIdButStuck} Harvest id but status stuck`)
-    const tail = formatPendingDetails(s)
-    return `*Time logging:* :rotating_light: ${parts.join('; ')}.${tail}`
-  }
-  const details = formatPendingDetails(s).trim()
-  const backlog = details || 'no actionable confirmations waiting from past days'
-  return `*Time logging:* :white_check_mark: no failed or stuck check-ins. ${s.loggedToday} logged today, ${backlog}.`
-}
-
-function formatPendingDetails(s: CheckinSummary): string {
-  const parts: string[] = []
-  if (s.awaitingConfirmation) parts.push(`${s.awaitingConfirmation} awaiting confirmation`)
-  if (s.needsClarification) parts.push(`${s.needsClarification} need${s.needsClarification === 1 ? 's' : ''} project clarification`)
-  if (s.partialFailures) parts.push(`${s.partialFailures} partially logged; failed line needs correction`)
-  if (s.expired) parts.push(`${s.expired} expired card${s.expired === 1 ? '' : 's'} require manual review`)
-  if (!parts.length) return ''
-  const oldest = s.oldestUnlogged ? ` (oldest actionable ${s.oldestUnlogged})` : ''
-  return ` :warning: ${parts.join('; ')}${oldest}`
+function timeLoggingLines(s: CheckinSummary): string[] {
+  if (s.unavailable) return ['I couldn’t read the hours check-ins, so some hours may be stuck without showing here.']
+  const n = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`
+  const lines: string[] = []
+  if (s.failed) lines.push(`${n(s.failed, 'person’s hours', 'sets of hours')} didn’t log at all.`)
+  if (s.partialFailures) lines.push(`${n(s.partialFailures, 'set of hours', 'sets of hours')} only partly logged.`)
+  if (s.stuckLogging) lines.push(`${n(s.stuckLogging, 'set of hours', 'sets of hours')} got stuck while logging.`)
+  if (s.loggedWithoutIds) lines.push(`${n(s.loggedWithoutIds, 'check-in says', 'check-ins say')} logged, but I have no Harvest record to match.`)
+  if (s.harvestIdButStuck) lines.push(`${n(s.harvestIdButStuck, 'check-in is', 'check-ins are')} in Harvest but still open here.`)
+  const waiting = s.awaitingConfirmation + s.needsClarification
+  if (waiting) lines.push(`${n(waiting, 'set of hours is', 'sets of hours are')} waiting on the person to confirm${s.oldestUnlogged ? `, oldest from ${s.oldestUnlogged}` : ''}.`)
+  return lines
 }

@@ -102,7 +102,7 @@ test('crash after Slack acknowledgment reuses immutable plan and receipt before 
   f.failCommit(false)
   await publishHealthReport(report('watchdog', 10, result(true)), f.io)
   assert.equal(f.messages.size, 2)
-  assert.match(plan!.text!, /issue/)
+  assert.match(plan!.text!, /isn’t working/)
   assert.match(f.messages.get('health-report:watchdog')!, /recovered/)
 })
 
@@ -113,7 +113,15 @@ test('slow older run cannot reopen incident; delayed digest uses newer status', 
   assert.equal(f.messages.size, 0)
   const plan = planHealthReport(report('old-digest', 10, result(false), true), [...f.state.values()])
   assert.equal(plan.checks.length, 0)
-  assert.match(plan.text!, /all systems go/)
+  assert.equal(plan.text, null)
+})
+
+test('a clear morning is recorded without a message', async () => {
+  const f = fixture()
+  await publishHealthReport(report('clear', 0, result(true), true), f.io)
+  assert.equal(f.messages.size, 0)
+  assert.equal(f.queue.size, 0)
+  assert.equal(f.state.get('supabase')?.status, 'up')
 })
 
 test('digest can close incident and explicitly report recovery', async () => {
@@ -125,10 +133,9 @@ test('digest can close incident and explicitly report recovery', async () => {
 
 test('unknown telemetry never renders fresh cron count or confirmed downtime', () => {
   const text = formatHealthDigest([result(false, true), { key: 'cron:telemetry', label: 'Cron monitoring', ok: false, unknown: true }], summary, day)
-  assert.match(text, /outcomes unknown/)
-  assert.doesNotMatch(text, /fresh|:red_circle:|:rotating_light:/)
-  const healthy = formatHealthDigest([{ key: 'cron:telemetry', label: 'Monitor', ok: true }, { key: 'cron:worker', label: 'Worker', ok: true }], summary, day)
-  assert.match(healthy, /1\/1 fresh/)
+  assert.match(text!, /couldn’t check \*Cron monitoring\*/)
+  assert.doesNotMatch(text!, /isn’t working|hasn’t run/)
+  assert.equal(formatHealthDigest([{ key: 'cron:telemetry', label: 'Monitor', ok: true }, { key: 'cron:worker', label: 'Worker', ok: true }], summary, day), null)
 })
 
 test('private recipient resolution refuses public channels and uses real DM ids for receipts', async () => {

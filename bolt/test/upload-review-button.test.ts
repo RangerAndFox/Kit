@@ -29,7 +29,7 @@ describe('upload review button diagnostics', () => {
     vi.stubEnv('FRAMEIO_FOLDER_UPLOADS_ENABLED','true')
     await handler(click)
     expect(mocks.get).not.toHaveBeenCalled()
-    expect(client.chat.postMessage).toHaveBeenCalledWith(expect.objectContaining({text:expect.stringContaining('shared folder request')}))
+    expect(client.chat.postMessage).toHaveBeenCalledWith(expect.objectContaining({text:expect.stringContaining('whole folder')}))
   })
   it('opens immediately before DB reads, then authorizes and populates without uploading', async () => {
     await handler(click)

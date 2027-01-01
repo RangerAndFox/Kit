@@ -61,9 +61,9 @@ export function folderReviewModal(context: FolderContext, edits = emptyBatchRena
   const preview = previewBatchRename(context, edits)
   return {
     type: 'modal', callback_id: 'kit_frame_folder_preview', private_metadata: JSON.stringify({ id: context.folder.id, generation: context.folder.generation, form: 'batch', page }),
-    title: { type: 'plain_text', text: 'Upload folder to Frame' }, submit: { type: 'plain_text', text: 'Continue' }, close: { type: 'plain_text', text: 'Cancel' },
+    title: { type: 'plain_text', text: 'Rename files' }, submit: { type: 'plain_text', text: 'Continue' }, close: { type: 'plain_text', text: 'Cancel' },
     blocks: [
-      { type: 'section', text: { type: 'plain_text', text: 'Batch rename these files, or leave everything blank to keep their names. File extensions stay the same.' } },
+      { type: 'section', text: { type: 'plain_text', text: 'Fill in only what you want to change.' } },
       ...fields.map(([key, label, placeholder]) => ({
         type: 'input' as const, block_id: fieldBlock(key), optional: true, dispatch_action: true,
         label: { type: 'plain_text' as const, text: label },
@@ -78,12 +78,13 @@ export function folderReviewModal(context: FolderContext, edits = emptyBatchRena
   }
 }
 function confirmation(context: FolderContext, input: Input): ModalView {
-  const view = simpleView(input.cancel ? 'Cancel folder upload' : 'Confirm folder upload', input.cancel
-    ? `Cancel the ${context.files.filter(f => f.state === 'awaiting').length} pending files? Dropbox and Frame stay unchanged. Already-uploaded files are retained.`
-    : `To Frame: ${context.folder.folder_path.replace('/09_outgoing/', '/03_Outgoing/')}\n\nConfirm only when these files have finished rendering. Matching Frame filenames will ask you to Replace, Keep both, or Skip.`)
+  const waiting = context.files.filter(f => f.state === 'awaiting').length
+  const view = simpleView(input.cancel ? 'Don’t send' : 'Send to Frame.io', input.cancel
+    ? `Leave ${waiting === 1 ? 'this file' : `these ${waiting} files`} in Dropbox and off Frame.io?`
+    : `Send ${waiting === 1 ? 'this file' : `these ${waiting} files`} to ${context.folder.folder_path.split('/').slice(5).join(' / ')}? Make sure they’ve finished rendering first.`)
   const preview = input.cancel ? [] : pageBlocks(previewBatchRename(context, requireEdits(input)), input.page ?? 0)
-  return { ...view, callback_id: 'kit_frame_folder_confirm', private_metadata: JSON.stringify(input), submit: { type: 'plain_text', text: input.cancel ? 'CANCEL UPLOAD' : 'Confirm upload' },
-    blocks: [...view.blocks, ...preview, ...(!input.cancel ? [{ type: 'actions' as const, elements: [{ type: 'button' as const, action_id: 'kit_frame_folder_back', text: { type: 'plain_text' as const, text: 'Go back' } }] }] : [])] }
+  return { ...view, callback_id: 'kit_frame_folder_confirm', private_metadata: JSON.stringify(input), submit: { type: 'plain_text', text: input.cancel ? 'Don’t send' : 'Send' },
+    blocks: [...view.blocks, ...preview, ...(!input.cancel ? [{ type: 'actions' as const, elements: [{ type: 'button' as const, action_id: 'kit_frame_folder_back', text: { type: 'plain_text' as const, text: 'Rename' } }] }] : [])] }
 }
 function requireEdits(input: Input): BatchRename {
   if (!input.edits || fields.some(([key]) => typeof input.edits?.[key] !== 'string')) {
@@ -94,16 +95,23 @@ function requireEdits(input: Input): BatchRename {
 
 export function registerUploadFolderHandlers(app: App): void {
   const previewPending = new Map<string, symbol>()
-  app.action(/kit_frame_folder_(review|cancel)/, async ({ ack, body, action, client }) => {
+  app.action(/^kit_frame_folder_(send|review|cancel|more)$/, async ({ ack, body, action, client }) => {
     await ack()
     let viewId: string | undefined
     try {
-      if (!('value' in action) || !action.value || !('trigger_id' in body)) throw new Error('Reopen the latest folder request.')
+      const value = action.type === 'overflow' ? action.selected_option.value : 'value' in action ? action.value : undefined
+      if (!value || !('trigger_id' in body)) throw new Error('Please use the latest upload message.')
       viewId = (await client.views.open({ trigger_id: body.trigger_id, view: simpleView('Folder upload', 'Loading folder…') })).view?.id
       if (!viewId) throw new Error('Slack could not open the folder review.')
-      const input = JSON.parse(action.value) as Input
+      const input = JSON.parse(value) as Input
       const context = await authorized(input, body.team?.id || '', body.user.id)
-      if ('action_id' in action && action.action_id === 'kit_frame_folder_cancel') {
+      const pressed = 'action_id' in action ? action.action_id : ''
+      if (pressed === 'kit_frame_folder_send') {
+        // Names stay as they are, so go straight to the final check.
+        const send: Input = { ...input, form: 'batch', edits: emptyBatchRename(), page: 0 }
+        const preview = previewBatchRename(context, emptyBatchRename())
+        await client.views.update({ view_id: viewId, view: preview.error ? folderReviewModal(context) : confirmation(context, send) })
+      } else if (pressed === 'kit_frame_folder_cancel' || pressed === 'kit_frame_folder_more') {
         await client.views.update({ view_id: viewId, view: confirmation(context, { ...input, cancel: true }) })
       } else {
         await client.views.update({ view_id: viewId, view: folderReviewModal(context) })
@@ -111,8 +119,8 @@ export function registerUploadFolderHandlers(app: App): void {
     } catch (error) {
       uploadReviewDiagnostic('folder_form_failed', { actor: body.user.id, error })
       const text = error instanceof Error ? error.message : 'Could not open folder review.'
-      if (viewId) await client.views.update({ view_id: viewId, view: simpleView('Review needed', text) })
-      else await client.chat.postMessage({ channel: body.user.id, text: `Folder upload: ${text}` })
+      if (viewId) await client.views.update({ view_id: viewId, view: simpleView('Not sent yet', text) })
+      else await client.chat.postMessage({ channel: body.user.id, text })
     }
   })
   app.action('kit_frame_folder_edit', async ({ ack, action, body, client }) => {
@@ -167,7 +175,7 @@ export function registerUploadFolderHandlers(app: App): void {
       const preview = previewBatchRename(context, input.edits)
       await client.views.update({ view_id: view.id, view: preview.error ? folderReviewModal(context, input.edits) : confirmation(context, input) })
     } catch (error) {
-      await client.views.update({ view_id: view.id, view: simpleView('Review needed', error instanceof Error ? error.message : 'Could not prepare filenames.') })
+      await client.views.update({ view_id: view.id, view: simpleView('Not sent yet', error instanceof Error ? error.message : 'Could not prepare filenames.') })
     }
   })
   app.action('kit_frame_folder_back', async ({ ack, body, client }) => {
@@ -178,11 +186,11 @@ export function registerUploadFolderHandlers(app: App): void {
       const context = await authorized(input, body.team?.id || '', body.user.id)
       await client.views.update({ view_id: body.view.id, view: folderReviewModal(context, requireEdits(input)) })
     } catch (error) {
-      await client.views.update({ view_id: body.view.id, view: simpleView('Review needed', error instanceof Error ? error.message : 'Folder changed.') })
+      await client.views.update({ view_id: body.view.id, view: simpleView('Not sent yet', error instanceof Error ? error.message : 'Folder changed.') })
     }
   })
   app.view('kit_frame_folder_confirm', async ({ ack, body, view, client }) => {
-    await ack({ response_action: 'update', view: simpleView('Folder upload', 'Checking files and reserving your decision…') })
+    await ack({ response_action: 'update', view: simpleView('Folder upload', 'Checking the files…') })
     try {
       const input = JSON.parse(view.private_metadata) as Input
       const context = await authorized(input, body.team?.id || '', body.user.id)
@@ -201,13 +209,13 @@ export function registerUploadFolderHandlers(app: App): void {
         p_generation: input.generation, p_names: names, p_cancel: input.cancel === true,
       })
       if (!won) throw new Error('Another reviewer decided this folder, or its files changed. Nothing new was approved by this submission.')
-      await client.views.update({ view_id: view.id, view: simpleView(input.cancel ? 'Upload cancelled' : 'Upload queued', input.cancel
-        ? 'Pending files were skipped. Dropbox and Frame are unchanged.'
-        : `${names.length} files approved. Kit will upload them and ask you privately about any matching Frame filenames.`) })
+      await client.views.update({ view_id: view.id, view: simpleView(input.cancel ? 'Not sent' : 'On the way', input.cancel
+        ? 'Those files stay in Dropbox.'
+        : `${names.length === 1 ? 'Your file is' : `${names.length} files are`} on the way to Frame.io. If a name is already taken, I’ll ask you what to do.`) })
       try { await syncUploadFolderNotices(app, context.files.find(f => f.state === 'awaiting')?.id) }
       catch { console.warn('[upload-folder] Decision card refresh deferred') }
     } catch (error) {
-      await client.views.update({ view_id: view.id, view: simpleView('Review needed', error instanceof Error ? error.message : 'Could not confirm folder upload.') })
+      await client.views.update({ view_id: view.id, view: simpleView('Not sent yet', error instanceof Error ? error.message : 'Could not confirm folder upload.') })
     }
   })
 }

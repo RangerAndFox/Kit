@@ -94,15 +94,15 @@ export function guidanceText(command: KitCommandName, tier?: Tier): string {
   const guide = COMMAND_GUIDES[command]
   const required = KIT_COMMANDS[command].tier
   const allowed = !!tier && ({ artist: 0, producer: 1, admin: 2 }[tier] >= { artist: 0, producer: 1, admin: 2 }[required])
-  const access = required === 'artist' ? 'Available to recognized Kit users.' : required === 'admin' ? 'Admin only.' : 'Producer/admin only.'
-  const invitation = allowed ? guide.next + (guide.start ? ' Choose Start privately below, or reply “yes” in this thread. Nothing runs until you review and confirm.' : '') : `To proceed, ask ${required === 'admin' ? 'an admin' : 'your producer or an admin'} for help. Nothing has run.`
-  return `*${guide.title}*\n\n${guide.steps.map((step, i) => `${i + 1}. ${step}`).join('\n')}\n\n${access}\n\n${invitation}`
+  const access = required === 'artist' ? '' : required === 'admin' ? 'Admin only.' : 'Producer/admin only.'
+  const invitation = allowed ? guide.next + (guide.start ? '' : '') : `To proceed, ask ${required === 'admin' ? 'an admin' : 'your producer or an admin'} for help.`
+  return `*${guide.title}*\n\n${guide.steps.map((step, i) => `${i + 1}. ${step}`).join('\n')}${access ? `\n\n${access}` : ''}\n\n${invitation}`
 }
 
 export function guidanceBlocks(command: KitCommandName, tier?: Tier): KnownBlock[] {
   const blocks: KnownBlock[] = [{ type: 'section', text: { type: 'mrkdwn', text: guidanceText(command, tier) } }]
   if (guidanceCanStart(command, tier)) blocks.push({ type: 'actions', elements: [
-    { type: 'button', action_id: 'kit_guidance_start', text: { type: 'plain_text', text: 'Start privately' }, value: command },
+    { type: 'button', action_id: 'kit_guidance_start', text: { type: 'plain_text', text: 'Start' }, value: command },
     { type: 'button', action_id: 'kit_guidance_dismiss', text: { type: 'plain_text', text: 'Not now' }, value: command },
   ] })
   return blocks

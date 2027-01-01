@@ -37,11 +37,11 @@ export function buildUpdateProjectCard(opts: {
     return {
       channel: channelId,
       ...(threadTs ? { thread_ts: threadTs } : {}),
-      text: `Update ${inferred.label} — edit the details and ripple the changes.`,
+      text: `Update ${inferred.label}?`,
       blocks: [
         {
           type: 'section',
-          text: { type: 'mrkdwn', text: `:pencil2: *Update project.* Edit *${inferred.label}* — you'll preview every change before it ripples across Slack, Dropbox, Harvest, Frame.io, and the Master Project List.` },
+          text: { type: 'mrkdwn', text: `Update *${inferred.label}*?` },
         },
         {
           type: 'actions',
@@ -49,7 +49,7 @@ export function buildUpdateProjectCard(opts: {
             {
               type: 'button',
               style: 'primary',
-              text: { type: 'plain_text', text: 'Open update form' },
+              text: { type: 'plain_text', text: 'Open form' },
               action_id: 'kit_open_updateproject_modal',
               value: ctx(inferred.id),
             },
@@ -79,7 +79,7 @@ export function buildUpdateProjectCard(opts: {
       ...(threadTs ? { thread_ts: threadTs } : {}),
       text: 'No editable projects found.',
       blocks: [
-        { type: 'section', text: { type: 'mrkdwn', text: ':grey_question: No active projects found to update in this workspace.' } },
+        { type: 'section', text: { type: 'mrkdwn', text: 'There aren’t any active projects to update.' } },
       ],
     }
   }
@@ -89,7 +89,7 @@ export function buildUpdateProjectCard(opts: {
     ...(threadTs ? { thread_ts: threadTs } : {}),
     text: 'Which project do you want to update?',
     blocks: [
-      { type: 'section', text: { type: 'mrkdwn', text: '*Which project do you want to update?*' } },
+      { type: 'section', text: { type: 'mrkdwn', text: 'Which project do you want to update?' } },
       {
         type: 'actions',
         elements: [

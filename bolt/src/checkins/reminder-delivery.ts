@@ -33,11 +33,13 @@
  */
 
 import type { App } from '@slack/bolt'
+import type { KnownBlock } from '@slack/types'
 import { createAdminClient } from '../../../src/lib/supabase/admin'
 import { resolveUserTimezone } from './user-tz'
 import { checkinToday, isWorkday, isStudioHoliday } from './date'
 import { isOnTimeOff } from '../../../src/lib/staff/time-off'
-import { composeDm, localHourAt } from './daily-hours'
+import { localHourAt } from './daily-hours'
+import { composeReminder, loadLastSplit } from './quick-reply'
 
 const REMINDER_TYPE = 'daily_hours'
 
@@ -204,7 +206,7 @@ export interface ReminderDeps {
   reconcile(channelId: string, reminderId: string): Promise<ReconcileResult>
   post(
     channelId: string,
-    text: string,
+    message: ReminderMessage,
     reminderId: string,
   ): Promise<ReturnType<typeof classifyPostOutcome>>
   /**
@@ -218,6 +220,8 @@ export interface ReminderDeps {
     ts: string
   }): Promise<string | null>
 }
+
+export interface ReminderMessage { text: string; blocks?: KnownBlock[] }
 
 export type ReminderOutcome =
   | { status: 'sent'; ts: string; reconciled?: boolean; already?: boolean }
@@ -250,7 +254,13 @@ export type AfterCutoffOutcome =
  * not an Inngest step, so it returns a status the sweep tallies.
  */
 export async function deliverHoursReminder(
-  opts: { staff: ReminderStaff; localDate: string; tz: string; text: string },
+  opts: {
+    staff: ReminderStaff
+    localDate: string
+    tz: string
+    /** Fixed text, or a composer that runs only when a message is really posted. */
+    text: string | (() => Promise<ReminderMessage>)
+  },
   deps: ReminderDeps,
 ): Promise<ReminderOutcome> {
   const { staff, localDate, tz, text } = opts
@@ -317,8 +327,9 @@ export async function deliverHoursReminder(
     // absent → safe to (re)post below.
   }
 
+  const message = typeof text === 'string' ? { text } : await text()
   await deps.mark(row.id, { status: 'posting', slack_channel_id: channel })
-  const outcome = await deps.post(channel, text, row.id)
+  const outcome = await deps.post(channel, message, row.id)
 
   if (outcome.kind === 'ok') return finalizeSent(outcome.ts, false)
 
@@ -542,11 +553,11 @@ export function makeDefaultDeps(app: App): ReminderDeps {
       }
     },
 
-    async post(channelId, text, reminderId) {
+    async post(channelId, message, reminderId) {
       try {
         const res: any = await app.client.chat.postMessage({
           channel: channelId,
-          text,
+          ...message,
           metadata: buildReminderMetadata(reminderId),
         })
         return classifyPostOutcome({ ok: !!res.ok, ts: res.ts, error: res.ok ? null : res.error })
@@ -720,7 +731,11 @@ export async function sweepDailyReminders(
         continue
       }
 
-      const text = composeDm({ firstName: (s.full_name || '').split(/\s+/)[0] || 'there' })
+      // A missing suggestion never holds up the reminder.
+      const text = async () => composeReminder(localDate, await loadLastSplit(s.id, localDate).catch((err: Error) => {
+        console.warn(`[hours-reminder] no suggestion for ${s.slack_user_id}: ${err.message}`)
+        return null
+      }))
       const r = await deliverHoursReminder({ staff: s, localDate, tz, text }, deps)
       tally[r.status] += 1
       if (r.status === 'failed' || r.status === 'unconfirmed') {

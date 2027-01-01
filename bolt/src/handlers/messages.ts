@@ -744,12 +744,7 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
       await postReply(followup)
       return
     }
-    const reason =
-      err?.error?.error?.message ||
-      err?.error?.message ||
-      err?.message ||
-      String(err)
-    await postReply(`I'm having trouble thinking clearly — \`${reason.slice(0, 300)}\``)
+    await postReply('Something went wrong on my end, so I don’t have an answer. Please ask me again in a minute.')
   } finally {
     if (!followup) await clearThinking(app, channelId, replyThreadTs || threadTs)
   }
