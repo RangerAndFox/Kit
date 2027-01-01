@@ -11,9 +11,10 @@
  * Triggers:
  *   - app_mention: any @mention in a channel where Kit is invited
  *   - message (DM): any message in a DM with Kit
- *   - message (channel, no mention): only if Kit is awaitingClarification
- *     from this (channel, user) within the TTL — enables follow-ups
- *     without requiring re-@mention.
+ *   - message (channel, no mention): if Kit is awaitingClarification from this
+ *     (channel, user), or the message follows something Kit posted: a reply in
+ *     a thread Kit is in, or right under Kit's answer to the same person. Those
+ *     skip the keyword routes, and the model may decide to stay silent.
  *
  * Reply threading: DM replies (the Assistant / AI-Apps pane) always thread to
  * the conversation root so they stay inside the user's view; channel @mention
@@ -39,7 +40,8 @@ import { channelHasOpenSpecIntake } from '../../../src/lib/delivery/spec-intake-
 import { maybeParticipate } from '../participation/participant'
 
 import { runOrchestrator } from '../llm/orchestrator'
-import { appendAssistantTurn, hasPendingClarification, hasPendingDeliverySpec } from '../llm/memory'
+import { conversationContextEnabled, couldBeForKit, loadConversationContext, type ConversationContext } from '../llm/conversation-context'
+import { appendAssistantTurn, hasPendingClarification, hasPendingDeliverySpec, repliedRecently } from '../llm/memory'
 import { confirmedChannelSpecs, specField } from './confirmed-specs'
 import { deliverySpecFollowup, isDeliverySpecQuestion } from '../llm/delivery-spec'
 import { hasCheckinReplyIntent } from '../checkins/reply-intent'
@@ -301,6 +303,8 @@ export function registerMessageHandlers(app: App) {
     // so non-@mention messages still feed the brain.
     const guidanceScope = { teamId, channelId, userId, threadTs: msgEvent.thread_ts }
     const hasGuidanceContext = !!pendingGuidance(guidanceScope) || pendingGuidanceClarification(guidanceScope)
+    const expectingReply = hasPendingClarification(teamId, channelId, userId) || !!getPendingOnboarding(channelId, userId) || hasGuidanceContext
+    const followup = isDM || expectingReply ? null : await findFollowup(app, msgEvent, teamId)
     if (!isDM && (msgEvent.text || '').trim().length > 0 && !isGuidanceQuestion(msgEvent.text || '') && !hasGuidanceContext) {
       handleBrainIngestMessage({
         app,
@@ -317,10 +321,7 @@ export function registerMessageHandlers(app: App) {
       // being @mentioned. Heavily gated (prefilter → retrieval → confidence
       // floors → cooldowns) so it stays quiet unless it's sure. Skipped when
       // this message is about to be handled conversationally anyway.
-      if (
-        !hasPendingClarification(teamId, channelId, userId) &&
-        !getPendingOnboarding(channelId, userId)
-      ) {
+      if (!expectingReply && !followup) {
         resolveWorkspaceId(teamId)
           .then((wsId) =>
             wsId
@@ -354,14 +355,8 @@ export function registerMessageHandlers(app: App) {
     // For non-DM messages without @mention, only act if Kit is awaiting
     // clarification from the orchestrator OR has an active onboarding flow
     // for this user (so they can answer "what's the email?" without @mention).
-    if (!isDM) {
-      if (
-        !hasPendingClarification(teamId, channelId, userId) &&
-        !getPendingOnboarding(channelId, userId) &&
-        !hasGuidanceContext
-      )
-        return
-    }
+    // A reply to something Kit posted also counts, and Kit may stay silent.
+    if (!isDM && !expectingReply && !followup) return
 
     // (app_mention handles the @Kit path; ignore only messages that mention
     // KIT here to avoid double-fire. A clarification answer that mentions
@@ -395,8 +390,26 @@ export function registerMessageHandlers(app: App) {
       isDirectMention: false,
       channelType: msgEvent.channel_type,
       assistantThreadTs,
+      followup: followup || undefined,
     })
   })
+}
+
+/** The conversation, when an unmentioned channel message follows a Kit post. */
+async function findFollowup(
+  app: App,
+  event: { channel: string; user: string; ts: string; thread_ts?: string; text?: string },
+  teamId: string,
+): Promise<ConversationContext | null> {
+  const text = event.text || ''
+  const inThread = event.thread_ts && event.thread_ts !== event.ts
+  if (!conversationContextEnabled() || !couldBeForKit(text)) return null
+  if (!inThread && !repliedRecently(teamId, event.channel, event.user)) return null
+  const kitId = await getBotUserId(app)
+  // An @mention of Kit arrives separately as app_mention.
+  if (!kitId || text.includes(`<@${kitId}`)) return null
+  const context = await loadConversationContext({ app, channelId: event.channel, messageTs: event.ts, threadTs: event.thread_ts, kitId })
+  return context && (context.kitInThread || context.followsKit) ? context : null
 }
 
 // ─── Shared handler ────────────────────────────────────────
@@ -417,6 +430,11 @@ export interface HandlerArgs {
    * appear inside the assistant conversation the user is viewing.
    */
   assistantThreadTs?: string
+  /**
+   * Set when nobody mentioned Kit but the message follows a Kit post. Goes
+   * straight to the model, never through the keyword routes.
+   */
+  followup?: ConversationContext
 }
 
 export async function handleConversationalMessage(args: HandlerArgs): Promise<void> {
@@ -430,6 +448,7 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
     threadTs,
     channelType,
     assistantThreadTs,
+    followup,
   } = args
 
   // Determine where the reply should land (set by the caller):
@@ -454,7 +473,7 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
   }
 
   const guidanceScope = { teamId, channelId, userId, threadTs: replyThreadTs }
-  const clarifyingGuide = pendingGuidanceClarification(guidanceScope)
+  const clarifyingGuide = !followup && pendingGuidanceClarification(guidanceScope)
   if (clarifyingGuide) {
     clearGuidanceInvitation(guidanceScope)
     if (/^(?:no(?: thanks)?|cancel|not now|nevermind|never mind)[.!?]*$/i.test(messageText.trim())) {
@@ -464,20 +483,20 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
   }
   const guidanceInput = clarifyingGuide ? `Explain how to ${messageText}` : messageText
   const commandRequest = isCommandRequest(messageText)
-  const field = !clarifyingGuide && channelType !== 'im' ? specField(messageText) : null
-  const deliverySpecInquiry = !clarifyingGuide && (field !== null || isDeliverySpecQuestion(messageText) ||
+  const field = !followup && !clarifyingGuide && channelType !== 'im' ? specField(messageText) : null
+  const deliverySpecInquiry = !followup && !clarifyingGuide && (field !== null || isDeliverySpecQuestion(messageText) ||
     (!commandRequest && !isGuidanceQuestion(guidanceInput) && hasPendingDeliverySpec(teamId, channelId, userId) &&
       !(channelType === 'im' && (hasCheckinReplyIntent(messageText, 0) || parseConfirmDecision(messageText)))))
-  const guidanceQuestion = !deliverySpecInquiry && isGuidanceQuestion(guidanceInput)
-  if (await handleGuidanceFollowup({ app, userId, channelId, teamId, threadTs: replyThreadTs, messageTs }, normalizeDmShortcutText(messageText))) return
+  const guidanceQuestion = !followup && !deliverySpecInquiry && isGuidanceQuestion(guidanceInput)
+  if (!followup && await handleGuidanceFollowup({ app, userId, channelId, teamId, threadTs: replyThreadTs, messageTs }, normalizeDmShortcutText(messageText))) return
 
   // Creation always uses the current private form, including channel/MPIM
   // mentions and old four-field replies. Run BEFORE any hours interception.
-  if (!guidanceQuestion && !deliverySpecInquiry && isNewProjectTrigger(normalizeDmShortcutText(messageText))) {
+  if (!followup && !guidanceQuestion && !deliverySpecInquiry && isNewProjectTrigger(normalizeDmShortcutText(messageText))) {
     await sendNewProjectIntake({ client: app.client, userId, channelId, threadTs: replyThreadTs })
     return
   }
-  if (!guidanceQuestion && !deliverySpecInquiry && await handleNaturalCommandShortcut({ app, userId, channelId, teamId, threadTs: replyThreadTs, messageTs }, normalizeDmShortcutText(messageText))) return
+  if (!followup && !guidanceQuestion && !deliverySpecInquiry && await handleNaturalCommandShortcut({ app, userId, channelId, teamId, threadTs: replyThreadTs, messageTs }, normalizeDmShortcutText(messageText))) return
 
   // ── Daily-hours check-in interception ─────────────────────
   // If this is a verified DM and the user has an open
@@ -530,7 +549,7 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
 
   // Instruction questions must bypass ALL action handlers, including a
   // pending onboarding flow or notes/hour parsers from an earlier turn.
-  if (!guidanceQuestion && !deliverySpecInquiry) {
+  if (!followup && !guidanceQuestion && !deliverySpecInquiry) {
     // ── Fast path 1: Frame.io link ──────────────────────────
     if (messageHasFrameIoLink(messageText)) {
       console.log('[Bolt] Frame.io link detected')
@@ -643,7 +662,8 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
     }
   }
   // ── Path 6: Orchestrator ────────────────────────────────
-  await setThinking(app, channelId, replyThreadTs || threadTs, 'thinking…')
+  // No indicator for an unmentioned message: Kit may decide to say nothing.
+  if (!followup) await setThinking(app, channelId, replyThreadTs || threadTs, 'thinking…')
 
   let postingReply = false
   try {
@@ -669,6 +689,9 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
     // Preamble travels separately: it's injected into the current API call
     // only, so conversation memory stores clean turns (it used to bake one
     // copy of this header into every stored message).
+    const conversation = followup || await loadConversationContext({
+      app, channelId, messageTs, threadTs: replyThreadTs, kitId: await getBotUserId(app),
+    })
     const { reply, guidance, guidanceClarification } = await runOrchestrator({
       teamId,
       workspaceId,
@@ -679,11 +702,13 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
       deliverySpecInquiry,
       deliveryProjectKnown: Boolean(channelProject),
       contextPreamble: contextLines.join('\n'),
+      conversation: conversation?.text,
+      mayStaySilent: !!followup,
       isDirectMessage: channelType === 'im',
       openCommand: (request) => offerNaturalCommand({ app, userId, teamId, channelId, threadTs: replyThreadTs, messageTs }, request),
     })
 
-    if (!reply) return // The command surface (e.g. the update picker) already replied.
+    if (!reply) return // Kit chose silence, or a command surface (e.g. the update picker) already replied.
     postingReply = true
     if (guidance) {
       const sent = await app.client.chat.postMessage({ channel: channelId, thread_ts: replyThreadTs, text: reply, blocks: guidanceBlocks(guidance, user?.tier) })
@@ -694,6 +719,7 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
     }
   } catch (err: any) {
     console.error('[Bolt] orchestrator error:', err)
+    if (followup) return // Nobody asked Kit directly, so don't post an error.
     if (deliverySpecInquiry) {
       // If Slack times out on the first post, we don't know whether it landed.
       if (postingReply) return
@@ -709,7 +735,7 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
       String(err)
     await postReply(`I'm having trouble thinking clearly — \`${reason.slice(0, 300)}\``)
   } finally {
-    await clearThinking(app, channelId, replyThreadTs || threadTs)
+    if (!followup) await clearThinking(app, channelId, replyThreadTs || threadTs)
   }
 }
 
