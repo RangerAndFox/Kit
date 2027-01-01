@@ -8,6 +8,9 @@ const EMAIL_RE = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i
 const PHONE_RE = /(?:\+?1[\s.-]?)?(?:\(?\d{3}\)?[\s.-]?)\d{3}[\s.-]?\d{4}\b/
 const MONEY_RE = /(?:[$€£]\s?\d|\b\d[\d,.]*\s?(?:usd|dollars?|bucks?)\b)/i
 const FINANCIAL_RE = /\b(?:budget|rate(?:s| card)?|costs?|revenue|margin|invoice|payment|fee|estimate|quote|profit|salary|compensation|purchase order|po number)\b/i
+// Production specs share a word with pricing. Only these exact technical terms
+// are exempt; a bare "rate", "day rate" or "rate card" is still restricted.
+const TECHNICAL_RATE_RE = /\b(?:frame|bit|sample|data|refresh)[ -]?rates?\b(?! cards?\b)/gi
 const CONTACT_RE = /\b(?:client contact|contact info(?:rmation)?|email address|phone number|mobile number|reach (?:him|her|them|me) at)\b/i
 const SECRET_RE = /\b(?:password|passcode|credential|api key|access token|refresh token|secret key|bank account|routing number|social security|ssn)\b/i
 const PRIVATE_RE = /\b(?:confidential|private conversation|personal matter|medical|health information|attorney|legal advice|internal[- ]only)\b/i
@@ -15,8 +18,9 @@ const CONTRACT_RE = /\b(?:contract|statement of work|\bSOW\b|nda terms?)\b/i
 
 export function containsSharedSurfaceSensitiveContent(text: string): boolean {
   const value = String(text || '')
-  return [EMAIL_RE, PHONE_RE, MONEY_RE, FINANCIAL_RE, CONTACT_RE, SECRET_RE, PRIVATE_RE, CONTRACT_RE]
-    .some((pattern) => pattern.test(value))
+  return FINANCIAL_RE.test(value.replace(TECHNICAL_RATE_RE, 'spec')) ||
+    [EMAIL_RE, PHONE_RE, MONEY_RE, CONTACT_RE, SECRET_RE, PRIVATE_RE, CONTRACT_RE]
+      .some((pattern) => pattern.test(value))
 }
 
 /**

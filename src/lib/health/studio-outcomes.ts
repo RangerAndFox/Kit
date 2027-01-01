@@ -25,6 +25,11 @@ export function voiceBlocker(workers: Row[], now: number) {
     : 'Voice work waiting over 30 min without a ready worker. Review backlog before signing in.'
 }
 
+/** True when several briefings in a row were attempted and none arrived. */
+export function briefingsStoppedArriving(latest: Row[]): boolean {
+  return latest.length >= 3 && latest.every(row => row.status !== 'sent')
+}
+
 export function studioOutcomeProbes(now = Date.now()): Promise<CheckResult>[] {
   const before = (minutes: number) => new Date(now - minutes * 60_000).toISOString()
   const db = () => createAdminClient() as unknown as SupabaseClient
@@ -46,7 +51,17 @@ export function studioOutcomeProbes(now = Date.now()): Promise<CheckResult>[] {
         .gte('created_at', before(1440))
         .or(`and(status.in.(claimed,posting),lease_expires_at.lt.${before(5)}),and(status.in.(failed,unconfirmed,pending),updated_at.lt.${before(10)})`)
         .limit(1).abortSignal(signal))
-      return stalled ? 'Missing briefing receipt in the last day. Verify the private DM route; do not replay past meetings.' : null
+      if (stalled) return 'Missing briefing receipt in the last day. Verify the private DM route; do not replay past meetings.'
+      // A briefing can also fail before it has any delivery row.
+      const [missed] = await rows(db().from('meeting_briefings').select('status')
+        .in('status', ['pending', 'failed']).gte('meeting_start_time', before(1440)).lt('meeting_start_time', before(0))
+        .limit(1).abortSignal(signal))
+      if (missed) return 'A meeting in the last day started without its briefing. Check the briefing run.'
+      // A one-day window goes green over any quiet day. Stay down until one lands.
+      const latest = await rows(db().from('meeting_briefing_deliveries').select('status')
+        .gte('created_at', before(14 * 1440)).order('created_at', { ascending: false }).limit(5).abortSignal(signal))
+      return briefingsStoppedArriving(latest)
+        ? 'None of the latest briefings reached anyone. This clears when one is delivered.' : null
     }),
     check('voice-queue', 'Voice drafts', async signal => {
       const [job] = await rows(db().from('elevenlabs_studio_jobs').select('id')

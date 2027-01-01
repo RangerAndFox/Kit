@@ -1,10 +1,10 @@
 /**
  * Brain crons.
  *
- * Phase 4 ships the deadline-watch sweep — runs hourly, walks every
- * active brain's Watchlist section, posts in-channel flags for items
- * due within the configured lead window. Dedup via kit_actions so the
- * same watch item only flags once per window.
+ * Phase 4 ships the deadline-watch sweep — runs hourly in working hours,
+ * walks every open project's Watchlist section, posts in-channel alerts for
+ * items due within the configured lead window. Dedup via kit_actions so an
+ * item alerts once before it is due and once if it passes.
  *
  * Phase 5 will add the scavenger cron; Phase 6 the consolidator.
  *
@@ -13,7 +13,7 @@
 
 import { studioClosed } from '../time/studio-closure'
 import { inngest } from './client'
-import { sweepDeadlines } from '../brain/flagger'
+import { SlackRejectedError, sweepDeadlines } from '../brain/flagger'
 import { runScavengerForWorkspace } from '../brain/scavenger'
 import { consolidateAllBrains } from '../brain/consolidate'
 
@@ -33,7 +33,7 @@ function postFromInngest(token: string) {
     }
     const json = await res.json()
     if (!json.ok) {
-      throw new Error(`slack chat.postMessage error: ${json.error}`)
+      throw new SlackRejectedError(`slack chat.postMessage error: ${json.error}`)
     }
   }
 }
@@ -105,7 +105,7 @@ export const brainDeadlineSweep = inngest.createFunction(
     id: 'brain-deadline-sweep',
     name: 'Brain — hourly watchlist deadline sweep',
     retries: 1,
-    triggers: [{ cron: 'TZ=America/Detroit 0 * * * 1-5' }], // every hour on the hour
+    triggers: [{ cron: 'TZ=America/Detroit 0 9-17 * * 1-5' }], // working hours only
   },
   async ({ step, logger }) => {
     if (studioClosed()) return { skipped: 'studio-closed' }
@@ -129,6 +129,8 @@ export const brainDeadlineSweep = inngest.createFunction(
     })
 
     logger?.info?.('[brain-deadline-sweep] result', result)
+    // Fail the run visibly. Claimed alerts are not posted again on retry.
+    if (result.failed > 0) throw new Error(`brain-deadline-sweep: ${result.failed} alert(s) failed`)
     return result
   },
 )

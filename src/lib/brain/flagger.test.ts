@@ -94,13 +94,15 @@ describe('findDueWatchlistItems', () => {
     assert.ok(!due.some((d) => /No watchlist items/i.test(d.text)))
   })
 
-  it('flags past-due items with negative daysUntil', () => {
-    const future = new Date('2026-06-10T12:00:00Z')
+  it('flags just-missed items with negative daysUntil, and drops old ones', () => {
+    const future = new Date('2026-06-05T12:00:00Z')
     const brain = parseBrain(BRAIN_MD)
     const due = findDueWatchlistItems(brain, { leadDays: 3, now: future })
     const vo = due.find((d) => /VO re-record/.test(d.text))
     assert.ok(vo)
-    assert.ok(vo!.daysUntil < 0)
+    assert.equal(vo!.daysUntil, -2)
+    const later = findDueWatchlistItems(brain, { leadDays: 3, now: new Date('2026-06-10T12:00:00Z') })
+    assert.ok(!later.some((d) => /VO re-record/.test(d.text)))
   })
 
   it('itemKey is stable across runs for the same bullet', () => {

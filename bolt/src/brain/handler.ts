@@ -42,6 +42,15 @@ function markSeen(key: string): boolean {
   return false
 }
 
+/**
+ * In-channel corrections are off unless explicitly enabled. The checker sees
+ * one message without its conversation, so it mostly contradicts normal work
+ * such as a new version number. Brain memory keeps updating either way.
+ */
+export function mistakeCatchEnabled(): boolean {
+  return process.env.KIT_BRAIN_MISTAKE_CATCH_ENABLED === 'true'
+}
+
 export interface IngestMessageArgs {
   app: App
   channelId: string
@@ -91,7 +100,9 @@ export async function handleBrainIngestMessage(args: IngestMessageArgs): Promise
   // facts. Phase 4 §3.2.
   const [writerResult, mistakeResult] = await Promise.allSettled([
     proposePatches({ brain: loaded.brain, signal }),
-    checkMessageForMistakes({ brain: loaded.brain, messageText: args.messageText }),
+    mistakeCatchEnabled()
+      ? checkMessageForMistakes({ brain: loaded.brain, messageText: args.messageText })
+      : Promise.resolve({ catches: [] }),
   ])
 
   // ── Apply writer patches ─────────────────────────────────
@@ -142,6 +153,7 @@ export async function handleBrainIngestMessage(args: IngestMessageArgs): Promise
         console.error('[brain.ingest] mistake-catch post failed:', err?.data?.error || err?.message)
       }
       await recordKitAction({
+        status: 'auto_sent',
         workspaceId,
         projectId: loaded.row.project_id,
         type: 'brain_mistake_catch',

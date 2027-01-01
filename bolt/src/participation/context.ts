@@ -145,7 +145,7 @@ async function loadDashboard(workspaceId: string, project: ChannelProject | null
         .from('kit_actions')
         .select('title, status')
         .eq('project_id', project.id)
-        .in('status', ['suggested', 'pending', 'approved'])
+        .in('status', ['pending', 'approved'])
         .limit(5),
     ])
     for (const m of milestones || []) {
