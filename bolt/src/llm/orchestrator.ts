@@ -82,7 +82,9 @@ export async function runOrchestrator(
   loadConversation(req.teamId, req.channel, req.userId)
   appendUserTurn(req.teamId, req.channel, req.userId, req.message)
   const deliverySpecInquiry = req.deliverySpecInquiry ?? isDeliverySpecQuestion(req.message)
+  const silence: OrchestratorResult = { reply: '', awaitingClarification: false }
   const deliveryFallback = (): OrchestratorResult => {
+    if (req.mayStaySilent) return silence // Unverified and nobody asked Kit directly.
     const reply = deliverySpecFollowup(req.deliveryProjectKnown === true)
     appendAssistantTurn(req.teamId, req.channel, req.userId, reply, true, true)
     return { reply, awaitingClarification: true }
@@ -148,8 +150,8 @@ export async function runOrchestrator(
       messages.push({ role: 'assistant', content: response.content })
 
       const toolResults: any[] = []
+      if (toolUseBlocks.some((block) => block.name === STAY_SILENT_TOOL.name)) return silence
       if (deliverySpecInquiry && toolUseBlocks.some(block => !block.name.startsWith('ask_'))) return deliveryFallback()
-      if (toolUseBlocks.some((block) => block.name === STAY_SILENT_TOOL.name)) return { reply: '', awaitingClarification: false }
       const guidanceBlock = toolUseBlocks.find((block) => block.name === 'explain_kit_command')
       if (guidanceBlock || guidanceOnly) {
         const parsed = guidanceRequestSchema.safeParse(guidanceBlock?.input)
@@ -192,14 +194,16 @@ export async function runOrchestrator(
     }
 
     const textBlock = (response.content as any[]).find((b) => b.type === 'text')
-    if (req.mayStaySilent && !textBlock?.text?.trim()) return { reply: '', awaitingClarification: false }
+    if (req.mayStaySilent && !textBlock?.text?.trim()) return silence
     const reply = textBlock?.text || "I'm not sure how to answer that."
     if (deliverySpecInquiry && (
       !textBlock?.text || response.stop_reason === 'max_tokens' || needsDeliverySpecFollowup(reply) ||
       (!searchedForDeliveryEvidence && !reply.trim().endsWith('?'))
     )) return deliveryFallback()
 
-    const awaitingClarification = deliverySpecInquiry ? reply.trim().endsWith('?') : isAskingClarification(reply)
+    // A question Kit asked unprompted never obliges anyone to answer it. Replies
+    // in the thread still reach Kit as follow-ups.
+    const awaitingClarification = req.mayStaySilent ? false : deliverySpecInquiry ? reply.trim().endsWith('?') : isAskingClarification(reply)
 
     appendAssistantTurn(
       req.teamId,
@@ -217,7 +221,7 @@ export async function runOrchestrator(
   // awaitingClarification made Kit consume the user's next un-mentioned
   // channel message for 15 minutes.
   if (deliverySpecInquiry) return deliveryFallback()
-  if (req.mayStaySilent) return { reply: '', awaitingClarification: false }
+  if (req.mayStaySilent) return silence
   const fallback = "I went around in circles on that one — try rephrasing?"
   appendAssistantTurn(req.teamId, req.channel, req.userId, fallback, false)
   return { reply: fallback, awaitingClarification: false }

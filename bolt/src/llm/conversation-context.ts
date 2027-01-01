@@ -9,7 +9,7 @@
 
 import type { App } from '@slack/bolt'
 import { checkinTimezone } from '../checkins/date'
-import { loadTeamRoster } from '../participation/context'
+import { loadTeamRoster, type RosterMember } from '../participation/context'
 
 const CHANNEL_LIMIT = 30
 const THREAD_KEEP = 40
@@ -33,13 +33,23 @@ export interface SlackMessage {
   reply_count?: number
 }
 
+/** In a DM each answer sits in a thread under its question, so open the latest few. */
+const DM_THREADS = 4
+const ROSTER_TTL_MS = 10 * 60 * 1000
+let rosterCache: { members: RosterMember[]; at: number } | null = null
+
+async function roster(): Promise<RosterMember[]> {
+  if (rosterCache && Date.now() - rosterCache.at < ROSTER_TTL_MS) return rosterCache.members
+  const members = await loadTeamRoster()
+  if (members.length) rosterCache = { members, at: Date.now() }
+  return members
+}
+
 export interface ConversationContext {
   /** Rendered record for the model. Empty when this is the first message. */
   text: string
-  /** Kit has posted in the thread the message belongs to. */
-  kitInThread: boolean
-  /** The message directly above this one in the channel is Kit's. */
-  followsKit: boolean
+  /** The channel message directly above this one. */
+  previousTs?: string
 }
 
 export function conversationContextEnabled(): boolean {
@@ -63,7 +73,7 @@ function fileNames(message: SlackMessage | undefined): string {
   return names.length ? ` [files: ${names.join(', ')}]` : ''
 }
 
-const isKit = (message: SlackMessage, kitId: string | null) => !!kitId && message.user === kitId
+export const isKit = (message: SlackMessage, kitId: string | null) => !!kitId && message.user === kitId
 
 /** Oldest first, one entry per message. Pure, so real exchanges can be replayed in tests. */
 export function renderMessages(
@@ -102,7 +112,7 @@ function fit(lines: string[], budget: number): string {
   return kept.join('\n')
 }
 
-async function readThread(app: App, channel: string, ts: string): Promise<SlackMessage[]> {
+export async function readThread(app: App, channel: string, ts: string): Promise<SlackMessage[]> {
   const all: SlackMessage[] = []
   let cursor: string | undefined
   for (let page = 0; page < THREAD_PAGES; page++) {
@@ -121,21 +131,30 @@ export async function loadConversationContext(opts: {
   messageTs: string
   /** Set only when the message is inside a thread. */
   threadTs?: string
+  /** The thread, when the caller has already read it. */
+  thread?: SlackMessage[]
   kitId: string | null
 }): Promise<ConversationContext | null> {
   if (!conversationContextEnabled()) return null
   const { app, channelId, messageTs, kitId } = opts
   const threadTs = opts.threadTs && opts.threadTs !== messageTs ? opts.threadTs : undefined
   try {
-    const [history, threadRead, roster] = await Promise.all([
+    const [history, threadRead, members] = await Promise.all([
       app.client.conversations.history({ channel: channelId, latest: messageTs, inclusive: true, limit: CHANNEL_LIMIT }),
-      threadTs ? readThread(app, channelId, threadTs) : Promise.resolve([]),
-      loadTeamRoster(),
+      opts.thread ?? (threadTs ? readThread(app, channelId, threadTs) : []),
+      roster(),
     ])
-    const channel = ((history.messages || []) as SlackMessage[]).slice().reverse()
+    const top = ((history.messages || []) as SlackMessage[]).slice().reverse()
+    const answered = channelId.startsWith('D')
+      ? top.filter((message) => message.reply_count && message.ts !== threadTs && message.ts !== messageTs).slice(-DM_THREADS)
+      : []
+    const answers = await Promise.all(answered.map((message) => readThread(app, channelId, message.ts!)))
+    const channel = [...top, ...answers.flatMap((messages) => messages.slice(1))]
+      .filter((message) => Number(message.ts) <= Number(messageTs))
+      .sort((a, b) => Number(a.ts) - Number(b.ts))
     // Never show replies that arrived after the message being answered.
     const thread = threadRead.filter((message) => Number(message.ts) <= Number(messageTs))
-    const names = new Map(roster.map((member) => [member.slackId, member.name]))
+    const names = new Map(members.map((member) => [member.slackId, member.name]))
     const render = (messages: SlackMessage[]) => renderMessages(messages, { kitId, names, excludeTs: messageTs })
 
     // The thread's first message says what it is about, so it always stays.
@@ -147,7 +166,7 @@ export async function loadConversationContext(opts: {
       BLOCK_CHARS - threadText.length,
     )
     const shown = `${threadText}\n${channelText}`
-    const people = roster
+    const people = members
       .filter((member) => shown.includes(member.slackId) || shown.includes(member.name))
       .map((member) => `${member.name} = <@${member.slackId}>`)
     const files = fileNames([...thread, ...channel].find((message) => message.ts === messageTs))
@@ -159,11 +178,9 @@ export async function loadConversationContext(opts: {
       files && `Attached to the message you are answering:${files}`,
     ].filter((section): section is string => !!section)
 
-    const previous = channel.filter((message) => message.ts !== messageTs).at(-1)
     return {
       text: sections.join('\n\n'),
-      kitInThread: thread.some((message) => message.ts !== messageTs && isKit(message, kitId)),
-      followsKit: !threadTs && !!previous && isKit(previous, kitId),
+      previousTs: top.filter((message) => message.ts !== messageTs).at(-1)?.ts,
     }
   } catch (err) {
     console.warn('[conversation] could not read Slack history:', err instanceof Error ? err.message : err)

@@ -173,12 +173,6 @@ export function appendAssistantTurn(
   persistState(key(teamId, channel, userId), state)
 }
 
-/** Kit spoke to this person here within the last few minutes. */
-export function repliedRecently(teamId: string, channel: string, userId: string, withinMs = 10 * 60 * 1000): boolean {
-  const last = loadConversation(teamId, channel, userId).messages.at(-1)
-  return last?.role === 'assistant' && Date.now() - last.ts < withinMs
-}
-
 export function hasPendingClarification(
   teamId: string,
   channel: string,

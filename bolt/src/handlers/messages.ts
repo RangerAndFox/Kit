@@ -40,8 +40,8 @@ import { channelHasOpenSpecIntake } from '../../../src/lib/delivery/spec-intake-
 import { maybeParticipate } from '../participation/participant'
 
 import { runOrchestrator } from '../llm/orchestrator'
-import { conversationContextEnabled, couldBeForKit, loadConversationContext, type ConversationContext } from '../llm/conversation-context'
-import { appendAssistantTurn, hasPendingClarification, hasPendingDeliverySpec, repliedRecently } from '../llm/memory'
+import { conversationContextEnabled, couldBeForKit, isKit, loadConversationContext, readThread, type ConversationContext } from '../llm/conversation-context'
+import { appendAssistantTurn, hasPendingClarification, hasPendingDeliverySpec } from '../llm/memory'
 import { confirmedChannelSpecs, specField } from './confirmed-specs'
 import { deliverySpecFollowup, isDeliverySpecQuestion } from '../llm/delivery-spec'
 import { hasCheckinReplyIntent } from '../checkins/reply-intent'
@@ -304,7 +304,7 @@ export function registerMessageHandlers(app: App) {
     const guidanceScope = { teamId, channelId, userId, threadTs: msgEvent.thread_ts }
     const hasGuidanceContext = !!pendingGuidance(guidanceScope) || pendingGuidanceClarification(guidanceScope)
     const expectingReply = hasPendingClarification(teamId, channelId, userId) || !!getPendingOnboarding(channelId, userId) || hasGuidanceContext
-    const followup = isDM || expectingReply ? null : await findFollowup(app, msgEvent, teamId)
+    const followup = isDM || expectingReply ? null : await findFollowup(app, msgEvent)
     if (!isDM && (msgEvent.text || '').trim().length > 0 && !isGuidanceQuestion(msgEvent.text || '') && !hasGuidanceContext) {
       handleBrainIngestMessage({
         app,
@@ -395,21 +395,32 @@ export function registerMessageHandlers(app: App) {
   })
 }
 
+// Kit's latest top-level answer to each person in each channel.
+const channelAnswers = new Map<string, { ts: string; at: number }>()
+const FOLLOWUP_WINDOW_MS = 10 * 60 * 1000
+
 /** The conversation, when an unmentioned channel message follows a Kit post. */
 async function findFollowup(
   app: App,
   event: { channel: string; user: string; ts: string; thread_ts?: string; text?: string },
-  teamId: string,
 ): Promise<ConversationContext | null> {
   const text = event.text || ''
   const inThread = event.thread_ts && event.thread_ts !== event.ts
   if (!conversationContextEnabled() || !couldBeForKit(text)) return null
-  if (!inThread && !repliedRecently(teamId, event.channel, event.user)) return null
+  const answer = channelAnswers.get(`${event.channel}:${event.user}`)
+  if (!inThread && !(answer && Date.now() - answer.at < FOLLOWUP_WINDOW_MS)) return null
   const kitId = await getBotUserId(app)
   // An @mention of Kit arrives separately as app_mention.
   if (!kitId || text.includes(`<@${kitId}`)) return null
-  const context = await loadConversationContext({ app, channelId: event.channel, messageTs: event.ts, threadTs: event.thread_ts, kitId })
-  return context && (context.kitInThread || context.followsKit) ? context : null
+  const read = { app, channelId: event.channel, messageTs: event.ts, kitId }
+  if (!inThread) {
+    const context = await loadConversationContext(read)
+    return context?.previousTs === answer?.ts ? context : null
+  }
+  // One read settles most threads: Kit isn't in them.
+  const thread = await readThread(app, event.channel, event.thread_ts!).catch(() => [])
+  if (!thread.some((message) => message.ts !== event.ts && isKit(message, kitId))) return null
+  return loadConversationContext({ ...read, threadTs: event.thread_ts, thread })
 }
 
 // ─── Shared handler ────────────────────────────────────────
@@ -460,11 +471,13 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
 
   const postReply = async (text: string) => {
     const safeText = channelType === 'im' ? text : guardSharedSlackReply(text)
-    return app.client.chat.postMessage({
+    const sent = await app.client.chat.postMessage({
       channel: channelId,
       text: safeText,
       ...(replyThreadTs ? { thread_ts: replyThreadTs } : {}),
     })
+    if (sent?.ts && !replyThreadTs) channelAnswers.set(`${channelId}:${userId}`, { ts: sent.ts, at: Date.now() })
+    return sent
   }
 
   if (!messageText) {
@@ -483,9 +496,9 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
   }
   const guidanceInput = clarifyingGuide ? `Explain how to ${messageText}` : messageText
   const commandRequest = isCommandRequest(messageText)
-  const field = !followup && !clarifyingGuide && channelType !== 'im' ? specField(messageText) : null
-  const deliverySpecInquiry = !followup && !clarifyingGuide && (field !== null || isDeliverySpecQuestion(messageText) ||
-    (!commandRequest && !isGuidanceQuestion(guidanceInput) && hasPendingDeliverySpec(teamId, channelId, userId) &&
+  const field = !clarifyingGuide && channelType !== 'im' ? specField(messageText) : null
+  const deliverySpecInquiry = !clarifyingGuide && (field !== null || isDeliverySpecQuestion(messageText) ||
+    (!followup && !commandRequest && !isGuidanceQuestion(guidanceInput) && hasPendingDeliverySpec(teamId, channelId, userId) &&
       !(channelType === 'im' && (hasCheckinReplyIntent(messageText, 0) || parseConfirmDecision(messageText)))))
   const guidanceQuestion = !followup && !deliverySpecInquiry && isGuidanceQuestion(guidanceInput)
   if (!followup && await handleGuidanceFollowup({ app, userId, channelId, teamId, threadTs: replyThreadTs, messageTs }, normalizeDmShortcutText(messageText))) return
@@ -543,8 +556,11 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
 
   if (field && channelProject && user) {
     const answer = await confirmedChannelSpecs(channelId, channelProject, field).catch(() => null)
-    await postReply(answer || deliverySpecFollowup(true))
-    return
+    // Unasked, Kit only volunteers a confirmed spec. Otherwise the model looks.
+    if (!followup || answer?.startsWith('Confirmed for ')) {
+      await postReply(answer || deliverySpecFollowup(true))
+      return
+    }
   }
 
   // Instruction questions must bypass ALL action handlers, including a

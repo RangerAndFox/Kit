@@ -56,7 +56,7 @@ function slack(opts: { channel?: SlackMessage[]; thread?: SlackMessage[]; readFa
   registerMessageHandlers(app)
   const base = { channel: 'C1', channel_type: 'channel', user: 'UALEX', team: 'T1' }
   return {
-    post, setStatus,
+    post, setStatus, history: app.client.conversations.history,
     mention: (event: object) => handlers.app_mention({ event: { ...base, ...event } }),
     message: (event: object) => handlers.message({ event: { ...base, ...event } }),
   }
@@ -74,7 +74,7 @@ beforeEach(() => {
   participate.mockResolvedValue(undefined)
   db.mockReturnValue({ from: (table: string) => {
     const query: Record<string, unknown> = {}
-    for (const method of ['select', 'eq', 'limit', 'or', 'not', 'in', 'order']) query[method] = () => query
+    for (const method of ['select', 'eq', 'limit', 'or', 'not', 'in', 'order', 'gte', 'lt', 'is', 'neq']) query[method] = () => query
     query.maybeSingle = query.single = async () => ({ data: table === 'workspaces' ? { id: 'w1' } : null })
     query.upsert = async () => ({ error: null })
     query.then = (resolve: (value: unknown) => void) => resolve({ data: table === 'staff' ? STAFF : [], error: null })
@@ -121,6 +121,16 @@ describe('a mention is answered from the conversation', () => {
     expect(shown().match(/Frame rate for the 3D/g)).toHaveLength(1)
   })
 
+  it('in a DM: sees its own earlier answers, which sit in threads under each question', async () => {
+    says('12 hours.')
+    const s = slack({
+      channel: [person('100.0', 'Hours on 2651 this week?', { reply_count: 1 }), person('100.5', 'and last week?')],
+      thread: [person('100.0', 'Hours on 2651 this week?'), kit('100.1', '9 hours so far.')],
+    })
+    await s.message({ channel: 'D1', channel_type: 'im', ts: '100.5', text: 'and last week?' })
+    expect(shown()).toMatch(/Hours on 2651 this week\?[^\n]*\n[^\n]*Kit \(you\): 9 hours so far\./)
+  })
+
   it('falls back to stored memory when Slack cannot be read', async () => {
     says('Still here.')
     appendAssistantTurn('T1', 'C1', 'UALEX', 'Earlier answer', false)
@@ -150,9 +160,10 @@ describe('Kit stays in a conversation it has joined', () => {
 
   it('"where\'s the bong": a follow-up right under Kit\'s channel answer is not ignored', async () => {
     says('It sits at the end card.')
-    appendAssistantTurn('T1', 'C1', 'UALEX', 'No file called bong.', false)
-    const s = slack({ channel: [person('100.0', "where's the bong?"), kit('100.1', 'No file called bong.'), person('100.2', 'the sound effect')] })
-    await s.message({ ts: '100.2', text: 'the sound effect' })
+    const s = slack({ channel: [person('100.0', "where's the bong?"), kit('999.0', 'No file called bong.'), person('999.1', 'the sound effect')] })
+    await s.mention({ ts: '100.0', text: `<@${KIT}> where's the bong?` })
+    createMock.mockClear()
+    await s.message({ ts: '999.1', text: 'the sound effect' })
     expect(shown()).toContain("Alex: where's the bong?")
     expect(s.post).toHaveBeenCalledWith(expect.not.objectContaining({ thread_ts: expect.anything() }))
   })
@@ -178,11 +189,37 @@ describe('Kit stays in a conversation it has joined', () => {
   it.each([
     ['a thread Kit is not in', { thread: [person('100.0', 'Lunch?'), person('100.1', 'Yes')] }, { thread_ts: '100.0', text: 'where to?' }],
     ['a message to a teammate', { thread: v5Thread }, { thread_ts: '100.0', text: '<@USTEPHEN> can you check?' }],
+    ['a channel message under an automated post', { channel: [kit('999.0', 'old answer'), kit('999.5', '3 renders ready')] }, { ts: '999.9', text: 'heading to lunch' }],
     ['a channel message when Kit has not been talking to them', { channel: [kit('100.0', '3 renders ready')] }, { text: 'lunch anyone?' }],
   ])('leaves %s alone', async (_name, conversation, event) => {
     const s = slack(conversation)
+    if (_name.includes('automated')) {
+      says('old answer')
+      await s.mention({ ts: '100.0', text: `<@${KIT}> hello there` })
+      createMock.mockClear()
+      s.post.mockClear()
+    }
     await s.message({ ts: '100.5', ...event })
+    if ('thread_ts' in event) expect(s.history).not.toHaveBeenCalled()
     expect(createMock).not.toHaveBeenCalled()
+    expect(s.post).not.toHaveBeenCalled()
+  })
+
+  it('does not make anyone owe Kit an answer after a question it asked unprompted', async () => {
+    says('Which cut do you mean?')
+    const s = slack({ thread: v5Thread })
+    await s.message({ ts: '100.3', thread_ts: '100.0', text: 'hmm the cut looks off' })
+    expect(s.post).toHaveBeenCalledOnce()
+    await s.message({ ts: '100.4', text: 'make a new project' })
+    expect(createMock).toHaveBeenCalledOnce()
+    expect(newProject).not.toHaveBeenCalled()
+  })
+
+  it('never volunteers a delivery spec it did not look up', async () => {
+    says('They asked for 60.')
+    const s = slack({ thread: v5Thread })
+    await s.message({ ts: '100.3', thread_ts: '100.0', text: 'what frame rate did the client ask for in the export specs?' })
+    expect(createMock.mock.calls[0][0].system.map((part: { text: string }) => part.text).join()).toContain('read-only question about')
     expect(s.post).not.toHaveBeenCalled()
   })
 
