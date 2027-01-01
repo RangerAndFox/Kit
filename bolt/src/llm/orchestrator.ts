@@ -28,6 +28,14 @@ import { OPEN_KIT_COMMAND_TOOL, commandRequestSchema } from '../handlers/command
 import type { KitCommandName } from '../handlers/command-catalog'
 import { EXPLAIN_KIT_COMMAND_TOOL, guidanceRequestSchema, guidanceText, isGuidanceQuestion, parseGuidanceCommand } from '../handlers/command-guidance'
 
+const STAY_SILENT_TOOL = {
+  name: 'stay_silent',
+  description: 'Say nothing. Use when the latest message is not for you or a reply would not help.',
+  input_schema: { type: 'object' as const, properties: {} },
+}
+
+const UNMENTIONED_NOTE = `[Nobody mentioned you. This message followed something you posted, so it may or may not be for you. Answer if it replies to you, corrects you, or asks something you can answer. If people are talking to each other, joking, or only acknowledging, call stay_silent. When unsure, call stay_silent.]`
+
 const MAX_TURNS = 6 // orchestrator may chain multiple specialist calls in one Slack reply
 
 export interface OrchestratorRequest {
@@ -45,6 +53,13 @@ export interface OrchestratorRequest {
    * duplicates per call at the history cap, crowding out real history).
    */
   contextPreamble?: string
+  /**
+   * The Slack thread, channel and Kit's own posts, read fresh for this reply.
+   * Replaces stored memory as the history when present.
+   */
+  conversation?: string
+  /** Nobody mentioned Kit, so an empty reply is a valid outcome. */
+  mayStaySilent?: boolean
   isDirectMessage?: boolean
   deliverySpecInquiry?: boolean
   deliveryProjectKnown?: boolean
@@ -67,7 +82,9 @@ export async function runOrchestrator(
   loadConversation(req.teamId, req.channel, req.userId)
   appendUserTurn(req.teamId, req.channel, req.userId, req.message)
   const deliverySpecInquiry = req.deliverySpecInquiry ?? isDeliverySpecQuestion(req.message)
+  const silence: OrchestratorResult = { reply: '', awaitingClarification: false }
   const deliveryFallback = (): OrchestratorResult => {
+    if (req.mayStaySilent) return silence // Unverified and nobody asked Kit directly.
     const reply = deliverySpecFollowup(req.deliveryProjectKnown === true)
     appendAssistantTurn(req.teamId, req.channel, req.userId, reply, true, true)
     return { reply, awaitingClarification: true }
@@ -78,7 +95,7 @@ export async function runOrchestrator(
     appendAssistantTurn(req.teamId, req.channel, req.userId, reply, false)
     return { reply, awaitingClarification: false, guidance: command }
   }
-  const guidanceOnly = !deliverySpecInquiry && isGuidanceQuestion(req.message)
+  const guidanceOnly = !deliverySpecInquiry && !req.mayStaySilent && isGuidanceQuestion(req.message)
   const directGuide = guidanceOnly ? parseGuidanceCommand(req.message) : null
   if (directGuide) return explain(directGuide)
   // A how-to question cannot call a specialist or offer an action card, even
@@ -87,20 +104,24 @@ export async function runOrchestrator(
   if (!deliverySpecInquiry) tools.push(EXPLAIN_KIT_COMMAND_TOOL)
   if (req.openCommand && !guidanceOnly && !deliverySpecInquiry) tools.push(OPEN_KIT_COMMAND_TOOL)
 
+  if (req.mayStaySilent) tools.push(STAY_SILENT_TOOL)
+
   // Re-load to include the just-appended user turn
   const fresh = loadConversation(req.teamId, req.channel, req.userId)
-  const messages: Array<{ role: 'user' | 'assistant'; content: any }> = fresh.messages.map(
-    (m) => ({ role: m.role, content: m.content }),
-  )
+  const messages: Array<{ role: 'user' | 'assistant'; content: any }> = req.conversation
+    ? [{ role: 'user', content: req.message }]
+    : fresh.messages.map((m) => ({ role: m.role, content: m.content }))
 
   // Prefix the context preamble onto the CURRENT user turn only (the stored
   // history stays clean).
-  if (req.contextPreamble && messages.length > 0) {
-    const last = messages[messages.length - 1]
-    if (last.role === 'user' && typeof last.content === 'string') {
-      last.content = `${req.contextPreamble}\n\n${last.content}`
-    }
-  }
+  const header = [
+    req.contextPreamble,
+    req.conversation && `<slack_conversation>\n${req.conversation.replace(/<\/?slack_conversation>/gi, '')}\n</slack_conversation>`,
+    req.mayStaySilent && UNMENTIONED_NOTE,
+    req.conversation && 'The message to answer:',
+  ].filter(Boolean).join('\n\n')
+  const current = messages[messages.length - 1]
+  if (header && current?.role === 'user') current.content = `${header}\n\n${current.content}`
 
   // Opus 5.5 binds thinking signatures to this prefix. Keep even the date
   // stable across tool calls (including a run spanning studio midnight).
@@ -129,6 +150,7 @@ export async function runOrchestrator(
       messages.push({ role: 'assistant', content: response.content })
 
       const toolResults: any[] = []
+      if (toolUseBlocks.some((block) => block.name === STAY_SILENT_TOOL.name)) return silence
       if (deliverySpecInquiry && toolUseBlocks.some(block => !block.name.startsWith('ask_'))) return deliveryFallback()
       const guidanceBlock = toolUseBlocks.find((block) => block.name === 'explain_kit_command')
       if (guidanceBlock || guidanceOnly) {
@@ -172,13 +194,16 @@ export async function runOrchestrator(
     }
 
     const textBlock = (response.content as any[]).find((b) => b.type === 'text')
+    if (req.mayStaySilent && !textBlock?.text?.trim()) return silence
     const reply = textBlock?.text || "I'm not sure how to answer that."
     if (deliverySpecInquiry && (
       !textBlock?.text || response.stop_reason === 'max_tokens' || needsDeliverySpecFollowup(reply) ||
       (!searchedForDeliveryEvidence && !reply.trim().endsWith('?'))
     )) return deliveryFallback()
 
-    const awaitingClarification = deliverySpecInquiry ? reply.trim().endsWith('?') : isAskingClarification(reply)
+    // A question Kit asked unprompted never obliges anyone to answer it. Replies
+    // in the thread still reach Kit as follow-ups.
+    const awaitingClarification = req.mayStaySilent ? false : deliverySpecInquiry ? reply.trim().endsWith('?') : isAskingClarification(reply)
 
     appendAssistantTurn(
       req.teamId,
@@ -196,6 +221,7 @@ export async function runOrchestrator(
   // awaitingClarification made Kit consume the user's next un-mentioned
   // channel message for 15 minutes.
   if (deliverySpecInquiry) return deliveryFallback()
+  if (req.mayStaySilent) return silence
   const fallback = "I went around in circles on that one — try rephrasing?"
   appendAssistantTurn(req.teamId, req.channel, req.userId, fallback, false)
   return { reply: fallback, awaitingClarification: false }
