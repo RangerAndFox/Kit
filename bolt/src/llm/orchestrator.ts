@@ -17,7 +17,7 @@ import { buildOrchestratorTools } from './tools'
 import { runSpecialist } from './specialist'
 import { KIT_SYSTEM_PROMPT } from './prompts/kit-system'
 import { currentDateLine } from './date-context'
-import { DELIVERY_SPEC_INSTRUCTIONS, deliverySpecFollowup, isDeliverySpecQuestion, needsDeliverySpecFollowup } from './delivery-spec'
+import { DELIVERY_SPEC_INSTRUCTIONS, deliverySpecFollowup, isDeliverySpecQuestion, needsDeliverySpecFollowup, statedInConversation } from './delivery-spec'
 import {
   loadConversation,
   appendUserTurn,
@@ -197,8 +197,10 @@ export async function runOrchestrator(
     if (req.mayStaySilent && !textBlock?.text?.trim()) return silence
     const reply = textBlock?.text || "I'm not sure how to answer that."
     if (deliverySpecInquiry && (
-      !textBlock?.text || response.stop_reason === 'max_tokens' || needsDeliverySpecFollowup(reply) ||
-      (!searchedForDeliveryEvidence && !reply.trim().endsWith('?'))
+      !textBlock?.text || response.stop_reason === 'max_tokens' ||
+      (!statedInConversation(reply, req.conversation) && (
+        needsDeliverySpecFollowup(reply) || (!searchedForDeliveryEvidence && !reply.trim().endsWith('?'))
+      ))
     )) return deliveryFallback()
 
     // A question Kit asked unprompted never obliges anyone to answer it. Replies

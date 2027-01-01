@@ -13,6 +13,8 @@
 
 import { withRetry } from '@/lib/provisioner/retry'
 import { frameioHeaders } from '@/lib/frameio/auth'
+import { findFrameioProject, readFrameioList } from '@/lib/frameio/project-lookup'
+import { countByStatus, listReviewFiles, readComments, type ReviewFile } from '@/lib/frameio/review'
 import { normalizeFrameioNextLink, FRAMEIO_API_BASE, frameioProjectUrl } from '@/lib/frameio/url'
 import folderStructure from '@/lib/provisioner/folder-structure.json'
 import { deriveFrameioBusinessLabel } from '@/lib/provisioner/identifiers'
@@ -600,138 +602,118 @@ async function rename(payload: Record<string, unknown>): Promise<AgentResult> {
   }
 }
 
+const fail = (action: string, error: string): AgentResult => ({ agent: 'frameio', action, success: false, error })
+
+/** The Frame.io project named by id, studio number, name or the current channel. */
+async function openProject(payload: Record<string, unknown>) {
+  const acct = getAccountId()
+  const found = await findFrameioProject(payload, `/accounts/${acct}/workspaces/${getWorkspaceId()}/projects`, { fetchPage: frameGet })
+  if (!found.ok) return found
+  const resp = await frameGet(`/accounts/${acct}/projects/${found.id}`)
+  const project = resp.data || resp
+  return {
+    ok: true as const,
+    acct,
+    note: found.note,
+    url: frameioProjectUrl(project.id),
+    id: String(project.id),
+    name: stripFrameioKitMarker(project.name),
+    rootFolderId: String(project.root_folder_id || project.root_asset_id),
+    createdAt: project.created_at,
+  }
+}
+
+const MAX_LISTED = 25
+
 async function getComments(payload: Record<string, unknown>): Promise<AgentResult> {
+  const action = 'get_comments'
   try {
-    const acct = getAccountId()
-    const fileId = payload.assetId as string || payload.fileId as string
-
-    // v4: GET /v4/accounts/{account_id}/files/{file_id}/comments
-    const resp = await frameGet(`/accounts/${acct}/files/${fileId}/comments`)
-    const comments = resp.data || resp
-
-    const parsed = (Array.isArray(comments) ? comments : []).map((c: any) => ({
-      id: c.id,
-      text: c.text,
-      author: c.owner?.name || c.creator?.name || c.owner?.email || 'Unknown',
-      timestamp: c.timestamp,
-      createdAt: c.created_at || c.inserted_at,
-      hasAnnotation: !!c.annotation,
-      completed: c.completed || c.resolved,
-    }))
-
+    let fileId = String(payload.fileId || payload.assetId || '')
+    let file: ReviewFile | undefined
+    let projectName: string | undefined
+    if (!fileId) {
+      const project = await openProject(payload)
+      if (!project.ok) return fail(action, project.error)
+      projectName = project.name
+      const wanted = String(payload.fileName || '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
+      const { files, complete } = await listReviewFiles(project.acct, project.rootFolderId, frameGet)
+      file = files.find((item) => item.fileId && wanted.every((word) => item.name.toLowerCase().includes(word)))
+      if (!file?.fileId) {
+        return fail(action, `${wanted.length ? `No file named "${payload.fileName}"` : 'No files'} in ${project.name}${complete ? '' : ' among the files that could be checked'}.`)
+      }
+      fileId = file.fileId
+    }
+    const { comments, complete } = await readComments(getAccountId(), fileId, frameGet)
     return {
       agent: 'frameio',
-      action: 'get_comments',
+      action,
       success: true,
-      message: `${parsed.length} comments on file`,
-      data: { fileId, comments: parsed },
+      ...(file?.url ? { url: file.url } : {}),
+      message: `${complete ? '' : 'At least '}${comments.length} comments on ${file?.name || 'file'}`,
+      data: {
+        fileId, file, projectName, total: comments.length, complete,
+        open: comments.filter((comment) => !comment.completed).length,
+        comments: comments.slice(0, MAX_LISTED),
+      },
     }
   } catch (err: any) {
-    return { agent: 'frameio', action: 'get_comments', success: false, error: err.message }
+    return fail(action, err.message)
   }
 }
 
 async function getProject(payload: Record<string, unknown>): Promise<AgentResult> {
+  const action = 'get_project'
   try {
-    const acct = getAccountId()
-    const projectId = payload.projectId as string
-
-    // v4: GET /v4/accounts/{account_id}/projects/{project_id}
-    const resp = await frameGet(`/accounts/${acct}/projects/${projectId}`)
-    const project = resp.data || resp
-
-    return {
-      agent: 'frameio',
-      action: 'get_project',
-      success: true,
-      url: frameioProjectUrl(project.id),
-      message: `Project: ${project.name}`,
-      data: {
-        id: project.id,
-        name: project.name,
-        rootFolderId: project.root_folder_id || project.root_asset_id,
-        createdAt: project.created_at,
-      },
-    }
+    const project = await openProject(payload)
+    if (!project.ok) return fail(action, project.error)
+    const { id, name, rootFolderId, createdAt, note, url } = project
+    return { agent: 'frameio', action, success: true, url, message: `Project: ${name}`, data: { id, name, rootFolderId, createdAt, note } }
   } catch (err: any) {
-    return { agent: 'frameio', action: 'get_project', success: false, error: err.message }
+    return fail(action, err.message)
   }
 }
 
 async function listAssets(payload: Record<string, unknown>): Promise<AgentResult> {
+  const action = 'list_assets'
   try {
-    const acct = getAccountId()
-    const parentId = payload.parentId as string || payload.folderId as string
-
-    // v4: GET /v4/accounts/{account_id}/folders/{folder_id}/children
-    const resp = await frameGet(`/accounts/${acct}/folders/${parentId}/children`)
-    const children = resp.data || resp
-
-    const parsed = (Array.isArray(children) ? children : []).map((a: any) => ({
-      id: a.id,
-      name: a.name,
-      type: a.type || a.resource_type,
-      status: a.label || a.status,
-      commentCount: a.comment_count,
-      versions: a.versions,
-      createdAt: a.created_at,
-    }))
-
+    let folderId = String(payload.folderId || payload.parentId || '')
+    if (!folderId) {
+      const project = await openProject(payload)
+      if (!project.ok) return fail(action, project.error)
+      folderId = project.rootFolderId
+    }
+    const { items, complete } = await readFrameioList(`/accounts/${getAccountId()}/folders/${folderId}/children`, frameGet, 5)
     return {
       agent: 'frameio',
-      action: 'list_assets',
+      action,
       success: true,
-      message: `${parsed.length} items found`,
-      data: { assets: parsed },
+      message: `${complete ? '' : 'At least '}${items.length} items found`,
+      data: { assets: items.map((item) => ({ id: item.id, name: item.name, type: item.type, createdAt: item.created_at, url: item.view_url })) },
     }
   } catch (err: any) {
-    return { agent: 'frameio', action: 'list_assets', success: false, error: err.message }
+    return fail(action, err.message)
   }
 }
 
 async function getReviewStatus(payload: Record<string, unknown>): Promise<AgentResult> {
+  const action = 'get_review_status'
   try {
-    const acct = getAccountId()
-    const projectId = payload.projectId as string
-
-    // Get project to find root folder
-    const projResp = await frameGet(`/accounts/${acct}/projects/${projectId}`)
-    const project = projResp.data || projResp
-    const rootFolderId = project.root_folder_id || project.root_asset_id
-
-    // v4: GET /v4/accounts/{account_id}/folders/{folder_id}/children
-    const childResp = await frameGet(`/accounts/${acct}/folders/${rootFolderId}/children`)
-    const rootChildren = childResp.data || childResp
-
-    const summary = {
-      totalAssets: 0,
-      withComments: 0,
-      totalComments: 0,
-      approved: 0,
-      needsReview: 0,
-    }
-
-    for (const item of (Array.isArray(rootChildren) ? rootChildren : [])) {
-      if (item.type === 'file' || item.resource_type === 'file') {
-        summary.totalAssets++
-        if (item.comment_count > 0) {
-          summary.withComments++
-          summary.totalComments += item.comment_count
-        }
-        if (item.label === 'approved' || item.status === 'approved') summary.approved++
-        else if (item.label === 'needs_review' || item.status === 'needs_review') summary.needsReview++
-      }
-    }
-
+    const project = await openProject(payload)
+    if (!project.ok) return fail(action, project.error)
+    const { files, complete } = await listReviewFiles(project.acct, project.rootFolderId, frameGet)
     return {
       agent: 'frameio',
-      action: 'get_review_status',
+      action,
       success: true,
-      message: `${summary.totalAssets} files: ${summary.approved} approved, ${summary.needsReview} need review, ${summary.totalComments} total comments`,
-      data: { projectId, ...summary },
+      url: project.url,
+      message: `${project.name}: ${complete ? '' : 'at least '}${files.length} files`,
+      data: {
+        projectId: project.id, projectName: project.name, note: project.note,
+        totalFiles: files.length, complete, byStatus: countByStatus(files), newestFiles: files.slice(0, 10),
+      },
     }
   } catch (err: any) {
-    return { agent: 'frameio', action: 'get_review_status', success: false, error: err.message }
+    return fail(action, err.message)
   }
 }
 
@@ -742,7 +724,7 @@ export const frameioAgent: AgentDefinition = {
   name: 'Frame.io Agent',
   domain: 'Frame.io',
   expertise:
-    'Video review and approval workflows, client feedback, frame-accurate comments, asset versions, and review status tracking. Ask me about review comments, approval status, what feedback the client left, or to set up a new review project.',
+    'Video review and approval workflows, client feedback, frame-accurate comments, asset versions, and review status tracking. Finds a project by its number (such as 2651), its name, or the current channel. Ask me about the latest files, review comments, approval status, what feedback the client left, or to set up a new review project.',
   requiredEnvVars: [
     'FRAMEIO_ADOBE_CLIENT_ID',
     'FRAMEIO_ADOBE_CLIENT_SECRET',
@@ -772,26 +754,26 @@ export const frameioAgent: AgentDefinition = {
     },
     {
       action: 'get_comments',
-      description: 'Get all review comments on a specific file (video/image)',
-      inputDescription: 'fileId (Frame.io file UUID)',
+      description: 'Get review comments on a file, or on the newest file in a project',
+      inputDescription: 'fileId (Frame.io file UUID, if known), or project (a studio number such as "2651", a name, or a Frame.io project id, as the person gave it; leave out for the current channel\'s project) with optional fileName',
       mutates: false,
     },
     {
       action: 'get_project',
       description: 'Get details of a Frame.io project',
-      inputDescription: 'projectId (Frame.io project UUID)',
+      inputDescription: 'project (a studio number such as "2651", a name, or a Frame.io project id, as the person gave it; leave out for the current channel\'s project)',
       mutates: false,
     },
     {
       action: 'list_assets',
       description: 'List all files/folders inside a parent folder or project root',
-      inputDescription: 'folderId (UUID of the parent folder)',
+      inputDescription: 'folderId (UUID of the parent folder), or project (a studio number such as "2651", a name, or a Frame.io project id, as the person gave it; leave out for the current channel\'s project)',
       mutates: false,
     },
     {
       action: 'get_review_status',
-      description: 'Get a summary of review status across all files in a project',
-      inputDescription: 'projectId (Frame.io project UUID)',
+      description: 'Get the newest files in a project and the review status of all its files',
+      inputDescription: 'project (a studio number such as "2651", a name, or a Frame.io project id, as the person gave it; leave out for the current channel\'s project)',
       mutates: false,
     },
   ],

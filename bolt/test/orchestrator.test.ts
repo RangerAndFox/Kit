@@ -69,6 +69,20 @@ describe('runOrchestrator', () => {
     expect(hasPendingDeliverySpec('T1', 'C1', 'U1')).toBe(true)
     expect(hasPendingDeliverySpec('T1', 'C1', 'other-user')).toBe(false)
   })
+  const said = '[Fri, Jan 1, 6:41 PM] Stephen: the tiger spot delivers at 23.976 and we lock Wednesday.'
+  it.each([
+    ['answers from what a teammate just said', said, 'The tiger spot is 23.976 fps, per Stephen. I have not confirmed it with the client.', true],
+    ['rejects a different value', said, 'The tiger spot is 29.97 fps.', false],
+    ['does not count a question as evidence', '[Fri, Jan 1, 6:41 PM] Stephen: is it 23.976?', 'It is 23.976.', false],
+    ['does not count its own earlier post', '[Fri, Jan 1, 6:41 PM] Kit (you): it is 23.976.', 'It is 23.976.', false],
+    ['does not mistake a time for a frame rate', '[Fri, Jan 1, 6:24 PM] Stephen: call at 24:30.', 'It is 24 fps.', false],
+    ['accepts a rate written without fps', '[Fri, Jan 1, 6:41 PM] Stephen: deliver at 24.', 'It is 24 fps.', true],
+  ])('delivery spec from the conversation: %s', async (_name, conversation, answer, accepted) => {
+    createMock.mockResolvedValueOnce({ stop_reason: 'end_turn', content: [{ type: 'text', text: answer }] })
+    const result = await runOrchestrator({ ...deliveryRequest, message: 'what frame rate is the tiger spot?', conversation })
+    expect(result.reply === answer).toBe(accepted)
+  })
+
   it('uses Opus 5.5 without changing the specialist model', () => {
     expect(ORCHESTRATOR_MODEL).toBe('claude-opus-5-5')
     expect(SPECIALIST_MODEL).toBe('claude-haiku-4-5-20251001')

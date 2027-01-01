@@ -97,6 +97,33 @@ describe('a mention is answered from the conversation', () => {
     expect(s.post).toHaveBeenCalledWith(expect.objectContaining({ channel: 'C1', text: 'Found them.' }))
   })
 
+  const attached = { subtype: 'file_share', files: [{ name: 'AZ_hero_v12.mov' }, { name: 'AZ_cutdown_v03.mov' }] }
+  it('"these files" attached in a DM: answers, and sees the filenames', async () => {
+    says('Found them.')
+    const event = { channel: 'D1', channel_type: 'im', ts: '100.2', text: 'can you find these files?', ...attached }
+    const s = slack({ channel: [person('100.2', event.text, attached)] })
+    await s.message(event)
+    expect(shown()).toContain('Attached to the message you are answering: [files: AZ_hero_v12.mov, AZ_cutdown_v03.mov]')
+    expect(s.post).toHaveBeenCalledWith(expect.objectContaining({ channel: 'D1', text: 'Found them.' }))
+  })
+  it('"these files" attached to a reply in a Kit thread: answers without a mention', async () => {
+    says('Found them.')
+    const thread = [kit('100.0', 'Which files?'), person('100.2', 'these files', attached)]
+    const s = slack({ channel: [thread[0]], thread })
+    await s.message({ ts: '100.2', thread_ts: '100.0', text: 'these files', ...attached })
+    expect(shown()).toContain('AZ_cutdown_v03.mov')
+    expect(s.post).toHaveBeenCalledOnce()
+  })
+  it('stays out of files shared with the team, dropped without words, or edited', async () => {
+    const s = slack({})
+    await s.message({ ts: '100.1', text: 'where is the new cut?', ...attached })
+    await s.message({ ts: '100.2', channel: 'D1', channel_type: 'im', text: '', ...attached })
+    await s.message({ ts: '100.3', channel: 'D1', channel_type: 'im', text: 'find this', subtype: 'message_changed' })
+    expect(participate).not.toHaveBeenCalled()
+    expect(createMock).not.toHaveBeenCalled()
+    expect(s.post).not.toHaveBeenCalled()
+  })
+
   it('cannot be fooled by a message that imitates another speaker', async () => {
     says('ok')
     const text = `<@${KIT}> what did we decide?`

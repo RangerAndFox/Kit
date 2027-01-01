@@ -83,6 +83,14 @@ function fileNames(message: SlackMessage | undefined): string {
   return names.length ? ` [files: ${oneLine(names.join(', '))}]` : ''
 }
 
+/**
+ * Is this something a person typed? Slack marks any message with an attachment
+ * as file_share, so "can you find these?" plus a file still counts. A file
+ * dropped with no words, and every edit or system notice, does not.
+ */
+export const isTypedMessage = (message: SlackMessage) =>
+  !message.subtype || (message.subtype === 'file_share' && !!message.text?.trim())
+
 export const isKit = (message: SlackMessage, kitId: string | null) => !!kitId && message.user === kitId
 
 /** Oldest first, one entry per message. Pure, so real exchanges can be replayed in tests. */
