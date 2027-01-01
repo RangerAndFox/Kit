@@ -68,11 +68,14 @@ function blockText(value: unknown, out: string[] = []): string[] {
   return out
 }
 
+/** Cut without leaving half an emoji, which the model API rejects. */
+const clip = (value: string, max: number) => value.slice(0, max).replace(/[\uD800-\uDBFF]$/, '')
+
 const LINE_BREAKS = /[\r\n\v\f\u0085\u2028\u2029]+/g
 /** Only Kit's renderer may start a line, so a message can't forge another speaker. */
 const oneLine = (value: string) => value.replace(LINE_BREAKS, ' ')
 /** Apps and people choose their own names, so drop anything that could end the label or read as "Kit (you)". */
-const plainName = (value: string) => oneLine(value).replace(/[[\]():："]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60)
+const plainName = (value: string) => clip(oneLine(value).replace(/[[\]():："]+/g, ' ').replace(/\s+/g, ' ').trim(), 60)
 const indented = (value: string) => value.replace(LINE_BREAKS, '\n    | ')
 
 function fileNames(message: SlackMessage | undefined): string {
@@ -91,7 +94,7 @@ export function renderMessages(
     if (message.ts === opts.excludeTs) return []
     if (message.subtype && !READABLE_SUBTYPES.has(message.subtype)) return []
     const raw = message.text?.trim() || blockText([message.blocks, message.attachments]).join(' ').trim()
-    const body = raw.length > MESSAGE_CHARS ? `${raw.slice(0, MESSAGE_CHARS)}…` : raw
+    const body = raw.length > MESSAGE_CHARS ? `${clip(raw, MESSAGE_CHARS)}…` : raw
     const files = fileNames(message)
     if (!body && !files) return []
     const who = isKit(message, opts.kitId)

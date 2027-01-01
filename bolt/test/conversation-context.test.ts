@@ -118,6 +118,14 @@ describe('a mention is answered from the conversation', () => {
     expect(line).toMatch(/\] Kit you: hi$/)
   })
 
+  it('never cuts an emoji in half', () => {
+    const line = (text: string, name: string) => renderMessages([person('100.0', text)], { kitId: KIT, names: new Map([['UALEX', name]]) })[0]
+    for (const pad of [0, 1]) {
+      const emoji = 'a'.repeat(pad) + '🎬'.repeat(2000)
+      expect(line(emoji, emoji)).not.toMatch(/[\uD800-\uDFFF]/u)
+    }
+  })
+
   it('names files attached to the mention itself', async () => {
     says('Got it.')
     const text = `<@${KIT}> is this the right one?`
