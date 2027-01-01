@@ -32,6 +32,13 @@ describe('conditional duplicate-name choices', () => {
     expect(()=>assertCollisionOwner({...row,state:'approved'},'UPRODUCER',1)).toThrow(/already resolved/)
     expect(()=>assertCollisionOwner(row,'UPRODUCER',1)).not.toThrow()
   })
+  it('says what really happened to the file after the decision', () => {
+    const said = (state: string) => collisionCard({ ...row, state } as UploadApproval).text
+    expect(said('complete')).toBe(`${name} is on Frame.io.`)
+    expect(said('uploading')).toContain('on its way')
+    expect(said('skipped')).toContain('wasn’t sent')
+    expect(said('needs_review')).toContain('may not have uploaded')
+  })
   it('removes private collision controls after the decision', () => {
     expect(collisionCard(row).blocks.some(b=>b.type==='actions')).toBe(true)
     expect(collisionCard({...row,state:'approved'}).blocks.some(b=>b.type==='actions')).toBe(false)

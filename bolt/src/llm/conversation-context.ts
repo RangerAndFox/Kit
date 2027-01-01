@@ -88,7 +88,7 @@ export const isKit = (message: SlackMessage, kitId: string | null) => !!kitId &&
 /** Oldest first, one entry per message. Pure, so real exchanges can be replayed in tests. */
 export function renderMessages(
   messages: SlackMessage[],
-  opts: { kitId: string | null; names: Map<string, string>; excludeTs?: string },
+  opts: { kitId: string | null; names: Map<string, string>; excludeTs?: string; timeZone?: string },
 ): string[] {
   return messages.flatMap((message) => {
     if (message.ts === opts.excludeTs) return []
@@ -103,7 +103,7 @@ export function renderMessages(
         ? `App "${plainName(message.username || message.bot_profile?.name || '') || 'unnamed'}"`
         : plainName(opts.names.get(message.user || '') || '') || `<@${message.user}>`
     const when = new Date(Number(message.ts) * 1000).toLocaleString('en-US', {
-      timeZone: checkinTimezone(), weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+      timeZone: opts.timeZone || checkinTimezone(), weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
     })
     const replies = message.reply_count ? ` (${message.reply_count} replies in its thread)` : ''
     return [`[${when}] ${who}: ${indented(body)}${files}${replies}`]
@@ -144,6 +144,8 @@ export async function loadConversationContext(opts: {
   /** The thread, when the caller has already read it. */
   thread?: SlackMessage[]
   kitId: string | null
+  /** The time zone of the person Kit is answering. */
+  timeZone?: string
 }): Promise<ConversationContext | null> {
   if (!conversationContextEnabled()) return null
   const { app, channelId, messageTs, kitId } = opts
@@ -165,7 +167,7 @@ export async function loadConversationContext(opts: {
     // Never show replies that arrived after the message being answered.
     const thread = threadRead.filter((message) => Number(message.ts) <= Number(messageTs))
     const names = new Map(members.map((member) => [member.slackId, member.name]))
-    const render = (messages: SlackMessage[]) => renderMessages(messages, { kitId, names, excludeTs: messageTs })
+    const render = (messages: SlackMessage[]) => renderMessages(messages, { kitId, names, excludeTs: messageTs, timeZone: opts.timeZone })
 
     // The thread's first message says what it is about, so it always stays.
     const [root] = render(thread.slice(0, 1))
@@ -203,7 +205,8 @@ export async function loadConversationContext(opts: {
  * decides whether to look; the model decides whether to answer.
  */
 export function couldBeForKit(text: string): boolean {
-  const value = text.trim()
+  // Claude's Slack connector signs messages with its own tag, which isn't who they are for.
+  const value = text.replace(/\s*\*?_?Sent using_?\*?\s*<@[^>]+>\s*$/i, '').trim()
   if (!value) return false
   // Addressed to a teammate, unless it also names Kit.
   return !/<@[UW][A-Z0-9]+/.test(value) || /\bkit\b/i.test(value)

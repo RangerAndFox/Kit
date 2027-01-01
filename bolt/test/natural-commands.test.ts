@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { App } from '@slack/bolt'
 import type { WebClient } from '@slack/web-api'
-const { resolveUser, db, save, read, claim, finish, dispatch, picker } = vi.hoisted(() => ({ resolveUser: vi.fn(), db: vi.fn(), save: vi.fn(), read: vi.fn(), claim: vi.fn(), finish: vi.fn(), dispatch: vi.fn(), picker: vi.fn() }))
+const { resolveUser, db, save, read, claim, finish, dispatch, picker, archive } = vi.hoisted(() => ({ resolveUser: vi.fn(), db: vi.fn(), save: vi.fn(), read: vi.fn(), claim: vi.fn(), finish: vi.fn(), dispatch: vi.fn(), picker: vi.fn(), archive: vi.fn() }))
 vi.mock('../../src/lib/inngest/access-control', () => ({ resolveUserContext: resolveUser }))
 vi.mock('../../src/lib/supabase/admin', () => ({ createAdminClient: db }))
 vi.mock('../src/handlers/command-store', () => ({ saveCommandRequest: save, readCommandRequest: read, claimCommandRequest: claim, finishCommandRequest: finish }))
 vi.mock('../src/handlers/command-dispatch', () => ({ dispatchKitCommand: dispatch }))
+vi.mock('../src/archive/handlers', () => ({ buildArchiveCardForContext: archive, ArchiveNotice: class extends Error {} }))
 vi.mock('../src/handlers/interactions', () => ({ buildUpdateProjectCardForContext: picker }))
 import { offerNaturalCommand, registerNaturalCommandHandlers, executeNaturalCommand, canUseCommand, commandActor, handleGuidanceFollowup, handleNaturalCommandShortcut } from '../src/handlers/natural-commands'
 import { buildUpdateProjectCard } from '../src/handlers/updateproject-card'
@@ -39,6 +40,7 @@ beforeEach(() => {
   claim.mockResolvedValue(true)
   finish.mockResolvedValue(undefined)
   dispatch.mockResolvedValue(undefined)
+  archive.mockResolvedValue({ text: 'Archive?', blocks: [] })
   picker.mockImplementation(async ({ channelId, threadTs }) => buildUpdateProjectCard({
     channelId, threadTs, candidates: [{ id: 'project2647', label: '2647 — Agent Sizzle' }],
   }))
@@ -88,7 +90,7 @@ describe('private natural command confirmations', () => {
     expect(await handleGuidanceFollowup(context(), 'yes')).toBe(true)
     expect(save).not.toHaveBeenCalled()
     expect(dispatch).not.toHaveBeenCalled()
-    expect(JSON.stringify(client.chat.postEphemeral.mock.calls)).toContain('no longer awaiting')
+    expect(JSON.stringify(client.chat.postEphemeral.mock.calls)).toContain('timed out')
   })
   it('fails closed on an unreadable or truncated confirmation thread, without breaking verified hours threads', async () => {
     client.conversations.replies.mockRejectedValueOnce(new Error('outage'))
@@ -123,11 +125,20 @@ describe('private natural command confirmations', () => {
   )
   it('keeps a shared-channel update picker private and does not preselect the hint', async () => {
     expect(await handleNaturalCommandShortcut(context(), 'update project 2647')).toBe(true)
-    expect(picker).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ channelId: 'D_ACTOR', threadTs: undefined }))
+    expect(picker).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ channelId: 'D_ACTOR', sourceChannelId: 'C_SHARED', threadTs: undefined }))
     expect(save).toHaveBeenCalledWith(expect.objectContaining({ command: 'update', args: '' }))
     expect(client.chat.postMessage).toHaveBeenCalledOnce()
-    expect(client.chat.postEphemeral).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ channel: 'C_SHARED', text: 'I sent the project picker to your Kit DM.' }))
+    expect(client.chat.postEphemeral).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ channel: 'C_SHARED', text: 'I’ve sent it to your Kit DM.' }))
     expect(dispatch).not.toHaveBeenCalled()
+  })
+  it('starts an archive from the channel it was asked in, privately and without a second card', async () => {
+    await offerNaturalCommand(context(), { command: 'archive', args: '' })
+    expect(archive).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ channelId: 'C_SHARED', userId: 'U1' }))
+    expect(client.chat.postMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ channel: 'D_ACTOR', text: 'Archive?' }))
+  })
+  it('says so when a command will really apply changes', async () => {
+    await offerNaturalCommand(context(), { command: 'backfill-time', args: 'apply' })
+    expect(JSON.stringify(client.chat.postMessage.mock.calls[0][0].blocks)).toContain('It isn’t a preview')
   })
   it('does not show the update picker to an artist or repeat it on redelivery', async () => {
     const privateContext = { ...context(), channelId: 'D_ACTOR' }
@@ -142,7 +153,7 @@ describe('private natural command confirmations', () => {
     const summary = await offerNaturalCommand(context(), { command: 'note', args: '9999 | Budget $99,000; client@example.com' })
     expect(summary).not.toMatch(/99,000|client@example/)
     const message = client.chat.postMessage.mock.calls[0][0]
-    expect(message.blocks[2].elements.map((button: { value: string }) => button.value)).toEqual([record.id, record.id])
+    expect(message.blocks[1].elements.map((button: { value: string }) => button.value)).toEqual([record.id, record.id])
     expect(save.mock.calls[0][0].thread_ts).toBeNull()
   })
   it('preserves a verified private thread', async () => {
@@ -158,7 +169,7 @@ describe('private natural command confirmations', () => {
   it('fails closed if workspace resolution or DM routing cannot be verified', async () => {
     await expect(commandActor(client as unknown as WebClient, 'U1', 'T_OTHER')).rejects.toThrow()
     client.conversations.open.mockResolvedValue({ ok: true, channel: { id: 'G_SHARED' } })
-    expect(await offerNaturalCommand(context(), { command: 'help', args: '' })).toContain('Nothing was run')
+    expect(await offerNaturalCommand(context(), { command: 'help', args: '' })).toContain('nothing happened')
     expect(save).not.toHaveBeenCalled()
   })
   it('does not issue another card for a duplicate message event', async () => {
@@ -168,7 +179,7 @@ describe('private natural command confirmations', () => {
   })
   it('does not claim card delivery succeeded on a Slack rejection', async () => {
     client.chat.postMessage.mockResolvedValue({ ok: false })
-    expect(await offerNaturalCommand(context(), { command: 'help', args: '' })).toContain('could not safely')
+    expect(await offerNaturalCommand(context(), { command: 'help', args: '' })).toContain('couldn’t open that')
   })
   it('uses the original actor/team/DM binding, not button-supplied arguments', async () => {
     await click()

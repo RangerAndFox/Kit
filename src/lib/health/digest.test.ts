@@ -163,49 +163,28 @@ describe('summarizeCheckins', () => {
 })
 
 describe('formatHealthDigest', () => {
-  it('all green → "all systems go" and a clean time-logging line', () => {
-    const s = summarizeCheckins([row({ check_in_date: TODAY, status: 'logged' })], TODAY)
-    const msg = formatHealthDigest(allGreenChecks, s, 'Tue Aug 12')
-    assert.match(msg, /all systems go/)
-    assert.match(msg, /Integrations:.*all up/)
-    assert.match(msg, /\*Crons:\* 2\/2 fresh/)
-    assert.match(msg, /Time logging:.*1 logged today, no actionable confirmations waiting/)
-    assert.doesNotMatch(msg, /rotating_light/)
+  const digest = (checks: CheckResult[], s: CheckinSummary) => formatHealthDigest(checks, s, 'Tue Aug 12')
+  it('says nothing when nothing needs attention', () => {
+    assert.equal(digest(allGreenChecks, summarizeCheckins([row({ check_in_date: TODAY, status: 'logged' })], TODAY)), null)
+    assert.equal(digest(allGreenChecks, emptySummary), null)
   })
-
-  it('a down integration is listed and counts toward the issue header', () => {
+  it('names what is broken, in one line each', () => {
     const checks = allGreenChecks.map((c) => (c.key === 'dropbox' ? { ...c, ok: false, detail: '401 unauthorized' } : c))
-    const msg = formatHealthDigest(checks, emptySummary, 'Tue Aug 12')
-    assert.match(msg, /1 issue\b/)
-    assert.match(msg, /:red_circle: \*Dropbox\* — 401 unauthorized/)
+    assert.equal(digest(checks, emptySummary), '*One thing needs a look, Tue Aug 12*\n• *Dropbox* isn’t working (401 unauthorized).')
   })
-
-  it('urgent time-logging state escalates the header even when integrations are green', () => {
-    const s = summarizeCheckins([row({ status: 'logging', harvest_entry_ids: null })], TODAY)
-    const msg = formatHealthDigest(allGreenChecks, s, 'Tue Aug 12')
-    assert.match(msg, /1 issue\b/)
-    assert.match(msg, /Time logging:.*migration-048 signature/)
+  it('reports stuck hours and unreadable check-ins even when every service is up', () => {
+    assert.match(digest(allGreenChecks, summarizeCheckins([row({ status: 'logging', harvest_entry_ids: null })], TODAY))!, /got stuck while logging/)
+    assert.match(digest(allGreenChecks, unavailableCheckinSummary())!, /couldn’t read the hours check-ins/)
   })
-
-  it('unavailable check-in data escalates the header and never reads as a clean zero', () => {
-    const msg = formatHealthDigest(allGreenChecks, unavailableCheckinSummary(), 'Tue Aug 12')
-    assert.equal(checkinsUrgent(unavailableCheckinSummary()), true)
-    assert.match(msg, /1 issue\b/)
-    assert.match(msg, /Time logging:.*could not be read/)
-    assert.doesNotMatch(msg, /all systems go/)
-    assert.doesNotMatch(msg, /no replies waiting/)
+  it('speaks up when the only problem is hours that expired before being logged', () => {
+    const s = summarizeCheckins([row({ check_in_date: '2026-07-20', status: 'expired', reply_ts: '2', harvest_entry_ids: null })], TODAY)
+    assert.match(digest(allGreenChecks, s)!, /1 set of hours expired before being logged/)
   })
-
-  it('a non-urgent backlog shows a warning but does not raise the issue count', () => {
-    const s = summarizeCheckins(
-      [row({
-        check_in_date: '2026-08-05', status: 'parsed', reply_ts: '1.2', harvest_entry_ids: null,
-        parsed_entries: [{ hours: 8, resolution: 'matched', harvest_project_id: 1 }],
-      })],
-      TODAY,
-    )
-    const msg = formatHealthDigest(allGreenChecks, s, 'Tue Aug 12')
-    assert.match(msg, /all systems go/) // integrations + crons green → still "go"
-    assert.match(msg, /:warning: 1 awaiting confirmation \(oldest actionable 2026-08-05\)/)
+  it('keeps a quiet backlog visible', () => {
+    const s = summarizeCheckins([row({
+      check_in_date: '2026-08-05', status: 'parsed', reply_ts: '1.2', harvest_entry_ids: null,
+      parsed_entries: [{ hours: 8, resolution: 'matched', harvest_project_id: 1 }],
+    })], TODAY)
+    assert.match(digest(allGreenChecks, s)!, /1 set of hours is waiting on the person to confirm, oldest from 2026-08-05/)
   })
 })

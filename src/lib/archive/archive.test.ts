@@ -40,7 +40,7 @@ describe('archive publisher Slack surface', () => {
   it('builds a prefilled, draft-only modal', () => {
     const modal = buildArchiveModal({ snapshot, workspaceId: 'w1', channelId: 'D1', sourceVideoPath: '/delivery/final.mp4', destinations: ['dropbox', 'behance'], draft: { subtitle: 'A launch film', services: ['Design', 'Animation'], socialCopy: 'We made a thing.' } })
     assert.equal(modal.callback_id, 'kit_archive_project_submit')
-    assert.match(modal.blocks[0].text.text, /drafts or unlisted/i)
+    assert.match(modal.blocks[0].text.text, /drafted the copy/i)
     assert.equal(JSON.parse(modal.private_metadata).workspaceId, 'w1')
     assert.equal(modal.blocks.find((b: any) => b.block_id === 'source_video').element.initial_value, '/delivery/final.mp4')
     assert.equal(modal.blocks.find((b: any) => b.block_id === 'subtitle').element.initial_value, 'A launch film')
@@ -50,7 +50,7 @@ describe('archive publisher Slack surface', () => {
   it('opens a safe loading modal while Kit drafts copy', () => {
     const modal = buildArchiveLoadingModal('p1', 'D1')
     assert.equal(modal.callback_id, 'kit_archive_loading')
-    assert.match(modal.blocks[1].elements[0].text, /Financial, contact, legal, credential/i)
+    assert.match(modal.blocks[0].text.text, /Drafting/)
   })
 
   it('turns loading failures into a visible modal instead of leaving a spinner', () => {

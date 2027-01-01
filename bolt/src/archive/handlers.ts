@@ -15,6 +15,14 @@ import { deliverBehanceUpdate } from '../../../src/lib/archive/behance-sync'
 
 const db = () => createAdminClient() as any
 
+/** A message written for the person. Anything else is logged, not shown. */
+export class ArchiveNotice extends Error {}
+export function archiveNotice(error: unknown, fallback: string): string {
+  if (error instanceof ArchiveNotice) return error.message
+  console.error('[archive]', error)
+  return fallback
+}
+
 async function resolveWorkspaceId(teamId: string): Promise<string> {
   if (teamId) {
     const { data } = await db().from('workspaces').select('id').eq('slack_team_id', teamId).limit(1).maybeSingle()
@@ -41,14 +49,17 @@ async function listArchiveProjects(workspaceId: string): Promise<any[]> {
     .not('status', 'in', '("archived","cancelled","provisioning")')
     .order('created_at', { ascending: false })
     .limit(500)
-  if (error) throw new Error(`Could not load archive projects: ${error.message}`)
+  if (error) {
+    console.error('[archive] project list failed:', error.message)
+    throw new ArchiveNotice('I couldn’t load the project list. Please try again in a minute.')
+  }
   return data || []
 }
 
 export async function buildArchiveCardForContext(opts: { teamId: string; channelId: string; userId: string; client: any }): Promise<any> {
   const workspaceId = await resolveWorkspaceId(opts.teamId)
   if (!workspaceId || !await archiveAccess(opts.client, workspaceId, opts.userId)) {
-    throw new Error('Archive publishing is restricted to producers and admins.')
+    throw new ArchiveNotice('Archiving is for producers and admins.')
   }
   const rows = await listArchiveProjects(workspaceId)
   const inferredRow = rows.find((row) => row.slack_channel_id === opts.channelId || row.external_links?.slack_id === opts.channelId)
@@ -62,7 +73,7 @@ async function loadArchiveSnapshot(projectId: string): Promise<{ snapshot: Archi
     .eq('id', projectId)
     .maybeSingle()
   if (error || !data) throw new Error(`Could not load project: ${error?.message || 'not found'}`)
-  if (['archived', 'cancelled', 'provisioning'].includes(data.status)) throw new Error('That project is not eligible for archive publishing.')
+  if (['archived', 'cancelled', 'provisioning'].includes(data.status)) throw new ArchiveNotice('That project can’t be archived right now.')
   const projectNumber = data.external_ids?.project_number || projectNumberFromCode(data.project_code) || ''
   const safeName = data.external_ids?.dropbox_safe_name || ''
   const year = projectNumber ? `20${projectNumber.slice(0, 2)}` : ''
@@ -86,7 +97,7 @@ async function openArchiveModal(client: any, triggerId: string, projectId: strin
   if (!viewId) throw new Error('Slack did not return an archive modal id.')
   try {
     const { snapshot, workspaceId } = await loadArchiveSnapshot(projectId)
-    if (!await archiveAccess(client, workspaceId, userId)) throw new Error('Archive publishing is restricted to producers and admins.')
+    if (!await archiveAccess(client, workspaceId, userId)) throw new ArchiveNotice('Archiving is for producers and admins.')
     const [videos, draft] = await Promise.all([
       snapshot.dropboxProjectPath ? findDeliveryVideos(snapshot.dropboxProjectPath).catch((error: any) => {
         console.warn('[archive-copy] Delivery video discovery failed:', error.message)
@@ -104,11 +115,10 @@ async function openArchiveModal(client: any, triggerId: string, projectId: strin
         detectedVideos: videos.map((video) => video.path),
         destinations: configuredArchiveDestinations(),
         draft,
-        draftNotice: ':sparkles: Website copy, social copy, services, and credits were drafted from Kit’s public-safe project context.',
       }),
     })
   } catch (error: any) {
-    await client.views.update({ view_id: viewId, view: buildArchiveLoadingErrorModal(projectId, channelId, error.message) }).catch(() => {})
+    await client.views.update({ view_id: viewId, view: buildArchiveLoadingErrorModal(projectId, channelId, archiveNotice(error, 'I couldn’t prepare the archive form. Please try again in a minute.')) }).catch(() => {})
     throw error
   }
 }
@@ -127,7 +137,7 @@ export function registerArchiveHandlers(app: App): void {
     try {
       await openArchiveModal(client, body.trigger_id, projectId, body.channel?.id || body.container?.channel_id || '', body.user.id)
     } catch (error: any) {
-      await client.chat.postMessage({ channel: body.user.id, text: `:warning: Couldn't open the archive form: ${error.message}` })
+      await client.chat.postMessage({ channel: body.user.id, text: archiveNotice(error, 'I couldn’t open the archive form. Please try again in a minute.') })
     }
   }
 
@@ -147,7 +157,7 @@ export function registerArchiveHandlers(app: App): void {
     await ack()
     try {
       const access = await archiveAccess(client, meta.workspaceId, body.user.id)
-      if (!access) throw new Error('Archive publishing is restricted to producers and admins.')
+      if (!access) throw new ArchiveNotice('Archiving is for producers and admins.')
       const { snapshot } = await loadArchiveSnapshot(meta.projectId)
       const job = await createArchiveJob({
         workspace_id: meta.workspaceId,
@@ -163,7 +173,7 @@ export function registerArchiveHandlers(app: App): void {
       } as any)
       await postPrivateConfirmation(client, body.user.id, job)
     } catch (error: any) {
-      await client.chat.postMessage({ channel: body.user.id, text: `:x: Kit couldn't prepare the archive review: ${error.message}` })
+      await client.chat.postMessage({ channel: body.user.id, text: archiveNotice(error, 'I couldn’t prepare the archive review. Please try again in a minute.') })
     }
   })
 
@@ -172,7 +182,7 @@ export function registerArchiveHandlers(app: App): void {
     const existing = await getArchiveJob(action.value)
     if (!existing) return
     if (!await archiveAccess(client, existing.workspace_id, body.user.id)) {
-      await client.chat.postMessage({ channel: body.user.id, text: ':lock: Archive publishing is restricted to producers and admins.' })
+      await client.chat.postMessage({ channel: body.user.id, text: 'Archiving is for producers and admins.' })
       return
     }
     const claimed = await claimArchiveJob(existing.id)
@@ -229,7 +239,7 @@ export function registerArchiveHandlers(app: App): void {
         await client.chat.update({ channel: updated.slack_channel_id, ts: updated.slack_message_ts, ...buildArchiveProgressCard(updated) })
       }
     } catch (error: any) {
-      await client.chat.postMessage({ channel: body.user.id, text: `:x: Kit couldn't queue the Behance draft: ${error.message}` })
+      await client.chat.postMessage({ channel: body.user.id, text: archiveNotice(error, 'I couldn’t start the Behance draft. Please try again in a minute.') })
     }
   }
   app.action('kit_behance_create_draft', queueDraft)

@@ -37,8 +37,8 @@ it('posts one concise folder request for TTML/VTT/TXT and closes old per-file co
   expect(mocks.deliver).toHaveBeenCalledTimes(1)
   const card=mocks.deliver.mock.calls[0][0]
   expect(card.key).toBe('frame-upload-folder:folder')
-  expect(JSON.stringify(card)).toContain('UPLOAD TO FRAME');expect(JSON.stringify(card)).toContain('CANCEL UPLOAD')
-  expect(JSON.stringify(card)).toContain('|Dropbox>')
+  expect(card.blocks[0].text.text).toMatch(/^3 new files for \*2646 — Foundry\*, in <.+\|111726>\. Send to Frame\.io\?$/)
+  expect(card.blocks[1].elements.map((e:{action_id:string})=>e.action_id)).toEqual(['kit_frame_folder_send','kit_frame_folder_review','kit_frame_folder_more'])
   expect(JSON.stringify(card)).not.toContain('Review & upload')
   expect(mocks.update).toHaveBeenCalledTimes(3)
   for(const [copy] of mocks.update.mock.calls) expect(copy.blocks.some((b:{type:string})=>b.type==='actions')).toBe(false)
@@ -101,7 +101,7 @@ it('replies in the original shared thread only for a verified ready video, with 
   expect(mocks.transfer).toHaveBeenCalledExactlyOnceWith({project_id:'project',dropbox_file_id:'dbx2',dropbox_rev:'rev2',frameio_file_id:'asset2',state:'ready',retired_at:null})
   expect(mocks.deliver).toHaveBeenCalledExactlyOnceWith({
     key:`frame-upload-ready:folder:${approvedAt}:frame-folder`,channel:'GSHARED',threadTs:'200.1',
-    text:'Video ready — <https://f.io/folder-review|Open containing folder in Frame.io>.',
+    text:'<https://f.io/folder-review|111726> is on Frame.io.',
   })
 })
 

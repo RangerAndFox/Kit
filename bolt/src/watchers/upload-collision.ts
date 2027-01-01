@@ -24,7 +24,7 @@ export function collisionChoices(row: UploadApproval, children: Child[]): Collis
   return choices
 }
 
-const labels: Record<string,string> = { replace: 'Replace — add a version', keep_both: 'Keep both — add a number', skip: 'Skip — upload nothing', new: 'Upload — name is now available' }
+const labels: Record<string,string> = { replace: 'Add as a new version', keep_both: 'Keep both', skip: 'Don’t send it', new: 'Send it' }
 export function collisionModal(row: UploadApproval, children: Child[]): ModalView {
   const choices = collisionChoices(row, children)
   const duplicate = !choices.some(c => c.decision === 'new')
@@ -33,16 +33,25 @@ export function collisionModal(row: UploadApproval, children: Child[]): ModalVie
     type: 'modal', callback_id: 'kit_frame_collision_choose', private_metadata: JSON.stringify({ id: row.id, version: row.approval_version }),
     title: { type: 'plain_text', text: 'Duplicate filename' }, submit: { type: 'plain_text', text: 'Continue' }, close: { type: 'plain_text', text: 'Cancel' },
     blocks: [
-      { type: 'section', text: { type: 'plain_text', text: `${duplicate ? 'Frame already contains this filename in the destination folder:' : 'The matching file is no longer in the destination folder:'}\n${row.approved_name}\n\nNothing has been renamed or uploaded.${numbered ? `\nKeep both will use: ${numbered.name}` : ''}\nReplace adds a version and retains previous files and comments.${duplicate && !choices.some(c => c.decision === 'replace') ? '\nMultiple or unsupported matches: Replace is unavailable to avoid changing the wrong item.' : ''}` } },
-      { type: 'input', block_id: 'collision', label: { type: 'plain_text', text: 'What would you like Kit to do?' }, element: { type: 'static_select', action_id: 'value', options: choices.map(c => ({ value: c.decision, text: { type: 'plain_text', text: labels[c.decision] } })) } },
+      { type: 'section', text: { type: 'plain_text', text: `${duplicate ? `${row.approved_name} has the same name as a file already on Frame.io.` : `${row.approved_name} is free to use now.`}${numbered ? `\nKeep both will name yours ${numbered.name}.` : ''}${duplicate && !choices.some(c => c.decision === 'replace') ? '\nI can’t tell which file to replace, so that isn’t an option here.' : ''}` } },
+      { type: 'input', block_id: 'collision', label: { type: 'plain_text', text: 'What should I do?' }, element: { type: 'static_select', action_id: 'value', options: choices.map(c => ({ value: c.decision, text: { type: 'plain_text', text: labels[c.decision] } })) } },
     ],
   }
 }
 
+/** What became of the file once the duplicate name was settled. */
+const outcomes: Record<string,string> = {
+  approved: 'is on its way to Frame.io.', uploading: 'is on its way to Frame.io.', complete: 'is on Frame.io.',
+  skipped: 'wasn’t sent.', superseded: 'was replaced by a newer file, so this one wasn’t sent.',
+  needs_review: 'may not have uploaded properly. Check Frame.io before sending it again.',
+}
+
 export function collisionCard(row: UploadApproval): { text: string; blocks: KnownBlock[] } {
   const waiting = row.state === 'collision'
-  const text = waiting ? `Upload paused — duplicate-name review needed for ${row.approved_name}` : `Duplicate-name review: ${row.state}. Filename: ${row.approved_name}`
-  const blocks: KnownBlock[] = [{ type: 'section', text: { type: 'plain_text', text: `${text}\n${waiting ? 'You approved this upload. Check the matching Frame file and choose Replace, Keep both, or Skip. Nothing uploads while this is unresolved.' : 'This request no longer needs a duplicate-name decision.'}` } }]
-  if (waiting) blocks.push({ type: 'actions', elements: [{ type: 'button', action_id: 'kit_frame_collision_review', value: row.id, text: { type: 'plain_text', text: 'Resolve duplicate' }, style: 'primary' }] })
+  const text = waiting
+    ? `${row.approved_name} has the same name as a file already on Frame.io. Add it as a new version, or keep both?`
+    : `${row.approved_name} ${outcomes[row.state] || 'no longer needs a choice from you.'}`
+  const blocks: KnownBlock[] = [{ type: 'section', text: { type: 'plain_text', text } }]
+  if (waiting) blocks.push({ type: 'actions', elements: [{ type: 'button', action_id: 'kit_frame_collision_review', value: row.id, text: { type: 'plain_text', text: 'Choose' }, style: 'primary' }] })
   return { text, blocks }
 }

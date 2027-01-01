@@ -15,7 +15,8 @@ import {
   getDefaultTask,
   type HarvestTimeEntry,
 } from '../../../src/lib/harvest/client'
-import { CHECKIN_STALE_AFTER_DAYS, checkinToday, ymdDaysBetween } from './date'
+import { CHECKIN_STALE_AFTER_DAYS, checkinToday, friendlyDay, ymdDaysBetween } from './date'
+import { harvestWebBaseUrl } from '../../../src/lib/harvest/web-url'
 
 interface CheckinRow {
   id: string
@@ -28,6 +29,20 @@ interface CheckinRow {
   parsed_entries: any
   harvest_entry_ids: any
   origin: string | null
+}
+
+/** Slack control characters in a project name must not become markup. */
+export const slackText = (value: string) =>
+  value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+
+/** "8h for Thursday: Biz Apps 2, Azure SQL 1, Misc 5", one line per day. Pure. */
+export function describeLogged(entries: HarvestTimeEntry[], today: string): string[] {
+  const byDay = new Map<string, HarvestTimeEntry[]>()
+  for (const e of entries) byDay.set(e.spent_date, [...(byDay.get(e.spent_date) || []), e])
+  const round = (n: number) => Math.round(n * 100) / 100
+  return [...byDay.entries()].map(([day, list]) =>
+    `${round(list.reduce((sum, e) => sum + Number(e.hours), 0))}h for ${friendlyDay(day, today)}: ` +
+    `${list.map((e) => `${slackText(e.project.name)} ${round(Number(e.hours))}`).join(', ')}`)
 }
 
 interface StaffRow {
@@ -132,8 +147,8 @@ export async function handleCheckinConfirm(opts: {
       channelId: checkin.dm_channel_id || '',
       threadTs: checkin.dm_ts,
       text:
-        `:hourglass: That check-in is from ${checkin.check_in_date} (${ageDays} days ago), so I'm not ` +
-        `logging it automatically — please add those hours in Harvest directly.`,
+        `Those hours are from ${friendlyDay(checkin.check_in_date, checkinToday())}, which is too far back for me to log. ` +
+        'Please add them in Harvest.',
     })
     return
   }
@@ -157,7 +172,7 @@ export async function handleCheckinConfirm(opts: {
       app,
       channelId: checkin.dm_channel_id || '',
       threadTs: checkin.dm_ts,
-      text: `:warning: Couldn't start logging (internal error: ${claimError.message}). Ping an admin.`,
+      text: 'I couldn’t log those hours, so nothing was added. Please try again in a few minutes.',
     })
     return
   }
@@ -175,11 +190,13 @@ export async function handleCheckinConfirm(opts: {
       app,
       channelId: checkin.dm_channel_id || '',
       threadTs: checkin.dm_ts,
-      text: ":warning: I don't have a Harvest user mapping for you — ask an admin to run the staff sync.",
+      text: 'I can’t find your Harvest account, so nothing was logged. Ask a producer to get you connected, then reply “yes” and I’ll log them.',
     })
     return
   }
   const logged: HarvestTimeEntry[] = []
+  // Freelancers share one Harvest login, so a link to "your" time is no use to them.
+  const usesSharedHarvest = String(staff.harvest_user_id) === process.env.HARVEST_FREELANCER_USER_ID
   // Shared freelancer Harvest buckets must never dedupe one artist against
   // another artist's same-sized session. Exact signed intent markers still
   // reconcile safely; legacy/content matching requires a unique staff mapping.
@@ -191,11 +208,14 @@ export async function handleCheckinConfirm(opts: {
       && String(staff.harvest_user_id) !== process.env.HARVEST_FREELANCER_USER_ID
   }
   const failures: string[] = []
+  /** What the person sees. `failures` keeps the technical reason for the record. */
+  const missed: string[] = []
   const failedEntries: any[] = []
 
   for (const entry of entries) {
     if (entry.resolution !== 'matched' || !entry.harvest_project_id) {
       failures.push(`${entry.hours}h "${entry.projectQuery}" (unmatched)`)
+      missed.push(`${entry.hours}h “${slackText(String(entry.projectQuery))}”, which isn’t a project I can find`)
       failedEntries.push(entry)
       continue
     }
@@ -203,6 +223,7 @@ export async function handleCheckinConfirm(opts: {
       const task = await getDefaultTask(entry.harvest_project_id)
       if (!task) {
         failures.push(`${entry.hours}h ${entry.harvest_project_name} (no task)`)
+        missed.push(`${entry.hours}h ${slackText(String(entry.harvest_project_name))}, which has no task set up in Harvest`)
         failedEntries.push(entry)
         continue
       }
@@ -230,6 +251,7 @@ export async function handleCheckinConfirm(opts: {
         `[checkin-confirm] createTimeEntry failed for project ${entry.harvest_project_id}: ${err.message}`,
       )
       failures.push(`${entry.hours}h ${entry.harvest_project_name} (${err.message})`)
+      missed.push(`${entry.hours}h ${slackText(String(entry.harvest_project_name))}`)
       failedEntries.push(entry)
     }
   }
@@ -265,37 +287,31 @@ export async function handleCheckinConfirm(opts: {
   // can reconcile the row without asking the person to submit again.
   if (finalizeError || !finalized?.length) {
     const reason = finalizeError?.message || 'the check-in row changed before finalization'
-    console.error(`[checkin-confirm] finalize failed for ${checkin.id}: ${reason}`)
-    const ids = allEntryIds.length ? ` Harvest IDs already created: ${allEntryIds.join(', ')}.` : ''
+    console.error(`[checkin-confirm] finalize failed for ${checkin.id}: ${reason}; Harvest ids: ${allEntryIds.join(', ') || 'none'}`)
     await postResult({
       app,
       channelId: checkin.dm_channel_id || '',
       threadTs: checkin.dm_ts,
-      text: `:warning: Harvest accepted the entries, but Kit could not finalize the confirmation.${ids} An admin has to reconcile this; do not submit the hours again.`,
+      text: logged.length
+        ? 'Your hours are in Harvest, but I couldn’t close out the check-in. Please don’t send them again.'
+        : 'I couldn’t close out that check-in. Please check Harvest before sending those hours again.',
     })
     return
   }
 
-  // Reply with the result — cite the Harvest entry id per line so the write
-  // is verifiable in Harvest (heads off "did it actually log?" re-entry).
-  const summary = logged
-    .map((e) => `• ${e.spent_date} — *${e.hours}h* — ${e.project.name} (${e.task.name}) — Harvest #${e.id}${e.reused ? ' — already logged; not added again' : ''}`)
-    .join('\n')
-  let text: string
-  if (failures.length === 0) {
-    text = logged.every(e => e.reused)
-      ? `:white_check_mark: *Already logged in Harvest* — nothing was added again.\n${summary}`
-      : `:white_check_mark: *Logged to Harvest* — you're all set, no need to enter these manually.\n${summary}`
-  } else if (logged.length === 0 && !allEntryIds.length) {
-    text = `:x: Couldn't log any entries:\n• ${failures.join('\n• ')}`
-  } else if (logged.length === 0) {
-    text =
-      `:large_yellow_circle: The entries logged earlier remain safe and were not submitted again.\n` +
-      `*Still skipped:*\n• ${failures.join('\n• ')}`
-  } else {
-    text = `:large_yellow_circle: Partially logged.\n*Logged:*\n${summary}\n\n*Skipped:*\n• ${failures.join('\n• ')}`
+  // Say what landed, on which day. The Harvest ids stay on the row and in the log.
+  const today = checkinToday()
+  const added = describeLogged(logged.filter((e) => !e.reused), today)
+  const reused = describeLogged(logged.filter((e) => e.reused), today)
+  const lines = [
+    ...added.map((line) => `Logged ${line}.`),
+    ...reused.map((line) => `Already in Harvest, so I didn’t add it again: ${line}.`),
+  ]
+  if (reused.length) lines.push('If that was a separate session, send it again with a short note.')
+  if (missed.length) {
+    lines.push(`${lines.length || allEntryIds.length ? 'Still missing' : 'I couldn’t log'}: ${missed.join('; ')}.`)
   }
-  if (logged.some(e => e.reused)) text += '\nFor a genuinely separate work session, send a new entry with a distinguishing note (for example, “additional afternoon session”).'
+  const text = lines.join('\n')
   if (failures.length && allEntryIds.length) {
     await app.client.chat.postMessage({
       channel: checkin.dm_channel_id || '',
@@ -306,11 +322,23 @@ export async function handleCheckinConfirm(opts: {
           type: 'actions',
           elements: [{
             type: 'button',
-            text: { type: 'plain_text', text: '✏️ Fix skipped entry only' },
+            text: { type: 'plain_text', text: 'Fix what’s missing' },
             action_id: 'checkin_retry_failed',
             value: checkin.id,
           }],
         },
+      ],
+    })
+  } else if (!failures.length && !usesSharedHarvest) {
+    await app.client.chat.postMessage({
+      channel: checkin.dm_channel_id || '',
+      text,
+      blocks: [
+        { type: 'section', text: { type: 'mrkdwn', text } },
+        { type: 'actions', elements: [{
+          type: 'button', action_id: 'checkin_open_harvest', url: `${harvestWebBaseUrl()}/time`,
+          text: { type: 'plain_text', text: 'Change in Harvest' },
+        }] },
       ],
     })
   } else {
@@ -358,8 +386,8 @@ export async function handleCheckinRetryFailed(opts: {
   await opts.app.client.chat.postMessage({
     channel: row.dm_channel_id || '',
     text:
-      `The entries already logged to Harvest are locked and will not be submitted again. ` +
-      `Reply with only the corrected skipped time for *${row.check_in_date}* (for example, \`3h on 2639\`).`,
+      `Send me just the missing time for ${friendlyDay(row.check_in_date, checkinToday())}, like “3h on 2639”. ` +
+      'The rest is already logged.',
   })
 }
 
@@ -400,7 +428,6 @@ export async function handleCheckinRedo(opts: {
     channelId: checkin.dm_channel_id || '',
     threadTs: checkin.dm_ts,
     text:
-      ":arrows_counterclockwise: Cleared — resend your hours with the date if needed. " +
-      "For example: `Tuesday the 8th: 4h on 2637` or `2026-09-08: 4h on 2637`.",
+      'No problem. What should it be? Add the day if it wasn’t today, like “Tuesday: 4h on 2637”.',
   })
 }

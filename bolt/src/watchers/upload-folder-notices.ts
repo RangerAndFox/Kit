@@ -62,7 +62,7 @@ export async function syncUploadFolderNotices(app: App, requestId?: string): Pro
         await save()
         try {
           await app.client.chat.update({ channel: copy.slack_channel_id, ts: copy.slack_message_ts,
-          text: 'Grouped into the folder upload request.', blocks: [{ type: 'section', text: { type: 'plain_text', text: 'Use the shared folder request’s UPLOAD TO FRAME or CANCEL UPLOAD buttons. This individual request no longer needs a separate approval.' } }] })
+          text: 'Moved to the folder message.', blocks: [{ type: 'section', text: { type: 'plain_text', text: 'This is now part of the message for the whole folder.' } }] })
         } catch {
           noticesClean = false
           console.warn('[upload-folder] Individual card cleanup deferred', copy.id)
@@ -87,11 +87,12 @@ export async function syncUploadFolderNotices(app: App, requestId?: string): Pro
               if (/[<>|]/.test(url)) throw new Error('Unexpected Frame.io folder URL')
               // Batch rows share an approval timestamp, including after a
               // collision decision. Several videos in one destination need one reply.
+              const folderLabel = folder.folder_path.slice(folder.folder_path.lastIndexOf('/') + 1).replace(/[<>|&]/g, ' ').toUpperCase()
               const key = `frame-upload-ready:${folder.id}:${row.approved_at}:${transfer.frameio_folder_id}`
               if (!announced.has(key)) {
                 await save(ts)
                 await deliverSlackOnce({ key, channel, threadTs: ts,
-                  text: `Video ready — <${url.replace(/&/g, '&amp;')}|Open containing folder in Frame.io>.` })
+                  text: `<${url.replace(/&/g, '&amp;')}|${folderLabel}> is on Frame.io.` })
                 announced.add(key)
               }
             }

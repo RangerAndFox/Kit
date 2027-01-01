@@ -74,6 +74,18 @@ export function formatShortDate(ymd: string, tz: string = checkinTimezone()): st
   }).format(new Date(`${ymd}T12:00:00Z`))
 }
 
+/** How a person would say the day: "today", "yesterday", "Friday", "Tue, Dec 8". */
+export function friendlyDay(ymd: string, today: string): string {
+  if (!YMD_RE.test(ymd)) return ymd
+  const ago = ymdDaysBetween(ymd, today)
+  if (ago === 0) return 'today'
+  if (ago === 1) return 'yesterday'
+  const date = new Date(`${ymd}T12:00:00Z`)
+  return new Intl.DateTimeFormat('en-US', ago > 1 && ago < 7
+    ? { timeZone: 'UTC', weekday: 'long' }
+    : { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric' }).format(date)
+}
+
 /** "Tuesday, September 8, 2026" for a calendar-only YYYY-MM-DD. */
 export function formatLongDate(ymd: string): string {
   if (!YMD_RE.test(ymd)) return ymd

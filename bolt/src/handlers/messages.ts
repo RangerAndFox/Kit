@@ -412,7 +412,7 @@ async function findFollowup(
   const kitId = await getBotUserId(app)
   // An @mention of Kit arrives separately as app_mention.
   if (!kitId || text.includes(`<@${kitId}`)) return null
-  const read = { app, channelId: event.channel, messageTs: event.ts, kitId }
+  const read = { app, channelId: event.channel, messageTs: event.ts, kitId, timeZone: await lookupTimeZone(app, event.user) }
   if (!inThread) {
     const context = await loadConversationContext(read)
     return context?.previousTs === answer?.ts ? context : null
@@ -498,7 +498,9 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
   const commandRequest = isCommandRequest(messageText)
   const field = !clarifyingGuide && channelType !== 'im' ? specField(messageText) : null
   const deliverySpecInquiry = !clarifyingGuide && (field !== null || isDeliverySpecQuestion(messageText) ||
-    (!followup && !commandRequest && !isGuidanceQuestion(guidanceInput) && hasPendingDeliverySpec(teamId, channelId, userId) &&
+    // A new question is not the answer Kit was waiting for ("what day do we lock?").
+    // A pasted link is, even with a "?" in its address.
+    (!followup && !commandRequest && !messageText.replace(/<[^>]*>|https?:\/\/\S+/g, '').includes('?') && !isGuidanceQuestion(guidanceInput) && hasPendingDeliverySpec(teamId, channelId, userId) &&
       !(channelType === 'im' && (hasCheckinReplyIntent(messageText, 0) || parseConfirmDecision(messageText)))))
   const guidanceQuestion = !followup && !deliverySpecInquiry && isGuidanceQuestion(guidanceInput)
   if (!followup && await handleGuidanceFollowup({ app, userId, channelId, teamId, threadTs: replyThreadTs, messageTs }, normalizeDmShortcutText(messageText))) return
@@ -702,11 +704,18 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
           `. When the user says "this project" or omits a project, they mean this one.]`,
       )
     }
+    if (channelType !== 'im') {
+      // guardSharedSlackReply withholds the whole reply, so a harmless answer
+      // that only names these topics ("I can look up budgets") would be lost.
+      contextLines.push(
+        '[This is a shared channel. A reply that mentions money, pricing, contracts, credentials or client contact details is withheld completely, even if it only says you can or cannot help with them. Leave those topics out. If that is what they asked about, say only that you can go into it in a DM.]',
+      )
+    }
     // Preamble travels separately: it's injected into the current API call
     // only, so conversation memory stores clean turns (it used to bake one
     // copy of this header into every stored message).
     const conversation = followup || await loadConversationContext({
-      app, channelId, messageTs, threadTs: replyThreadTs, kitId: await getBotUserId(app),
+      app, channelId, messageTs, threadTs: replyThreadTs, kitId: await getBotUserId(app), timeZone: await lookupTimeZone(app, userId),
     })
     const { reply, guidance, guidanceClarification } = await runOrchestrator({
       teamId,
@@ -744,12 +753,7 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
       await postReply(followup)
       return
     }
-    const reason =
-      err?.error?.error?.message ||
-      err?.error?.message ||
-      err?.message ||
-      String(err)
-    await postReply(`I'm having trouble thinking clearly — \`${reason.slice(0, 300)}\``)
+    await postReply('Something went wrong on my end, so I don’t have an answer. Please ask me again in a minute.')
   } finally {
     if (!followup) await clearThinking(app, channelId, replyThreadTs || threadTs)
   }
@@ -1190,18 +1194,30 @@ async function resolveWorkspaceId(teamId: string): Promise<string> {
 // hot path skips a users.info round-trip per message. Failures are cached
 // briefly too (missing users.read scope shouldn't hammer the API).
 const EMAIL_CACHE_TTL_MS = 6 * 60 * 60 * 1000
-const emailCache = new Map<string, { email: string | undefined; at: number }>()
+const slackUserCache = new Map<string, { email?: string; timeZone?: string; at: number }>()
 
 async function lookupUserEmail(app: App, userId: string): Promise<string | undefined> {
-  const hit = emailCache.get(userId)
-  if (hit && Date.now() - hit.at < EMAIL_CACHE_TTL_MS) return hit.email
+  return (await lookupSlackUser(app, userId)).email
+}
+
+/** The reader's own time zone, so Kit quotes message times as they see them. */
+async function lookupTimeZone(app: App, userId: string): Promise<string | undefined> {
+  return (await lookupSlackUser(app, userId)).timeZone
+}
+
+async function lookupSlackUser(app: App, userId: string): Promise<{ email?: string; timeZone?: string }> {
+  const hit = slackUserCache.get(userId)
+  if (hit && Date.now() - hit.at < EMAIL_CACHE_TTL_MS) return hit
   let email: string | undefined
+  let timeZone: string | undefined
   try {
     const info = await app.client.users.info({ user: userId })
     email = info.user?.profile?.email || undefined
+    timeZone = info.user?.tz || undefined
   } catch (err) {
     console.warn('[Bolt] users.info lookup failed:', (err as any)?.message)
   }
-  emailCache.set(userId, { email, at: Date.now() })
-  return email
+  const found = { email, timeZone, at: Date.now() }
+  slackUserCache.set(userId, found)
+  return found
 }

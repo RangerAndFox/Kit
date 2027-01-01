@@ -3,8 +3,8 @@
  *
  * The CANONICAL scheduled sender is now reminder-delivery.ts (durable occurrence
  * + effectively-once delivery to Kit's direct-message conversation). This file
- * keeps the shared, pure pieces it reuses — the message body (composeDm), the
- * local-hour resolver (localHourAt), and candidate merging — plus the
+ * keeps the shared, pure pieces it reuses — the local-hour resolver (localHourAt)
+ * and candidate merging; the message body lives in quick-reply.ts — plus the
  * (currently dormant) evening nudge. No suggested-projects list (operator
  * direction): replies are free-form and the resolver fuzzy-matches project
  * code, client name, or keywords.
@@ -16,8 +16,10 @@
 import { listTimeEntriesForUser } from '../../../src/lib/harvest/client'
 import { isOnTimeOff } from '../../../src/lib/staff/time-off'
 import type { App } from '@slack/bolt'
+import type { KnownBlock } from '@slack/types'
 import { createAdminClient } from '../../../src/lib/supabase/admin'
-import { CHECKIN_STALE_AFTER_DAYS, checkinToday, ymdAddDays } from './date'
+import { CHECKIN_STALE_AFTER_DAYS, checkinToday, friendlyDay, ymdAddDays } from './date'
+import { describeSplit } from './quick-reply'
 import type { ActiveChannel } from './slack-activity'
 import { checkinActionIsCurrent } from './reply-ownership'
 
@@ -58,25 +60,6 @@ export function mergeCandidates(
 }
 
 /**
- * Compose the reminder body. Uses Slack mrkdwn (single-asterisk bold).
- * Deliberately no suggested-projects list (operator direction): just ask.
- * Project names in replies are fuzzy-matched — code, client, or keywords
- * all resolve. Exported: the canonical sender (reminder-delivery.ts) reuses it.
- */
-export function composeDm(opts: { firstName: string }): string {
-  return [
-    `:hourglass_flowing_sand: *Hours check-in for today*`,
-    '',
-    `Hey ${opts.firstName} — quick log so we keep Harvest tidy.`,
-    '',
-    'Reply with hours per project — natural language is fine, and project codes, client names, or keywords all work. e.g.:',
-    '> _4h on Rayfin, 2h on 2611, 30 min on the crunchyroll expo_',
-    '',
-    "Or `skip` if you didn't work today.",
-  ].join('\n')
-}
-
-/**
  * Local hour (0-23) at an instant in the given timezone. Computed per call via
  * Intl so DST is always right. Shared by the durable scheduler and tests.
  */
@@ -86,6 +69,33 @@ export function localHourAt(now: Date, tz: string): number {
       now,
     ),
   )
+}
+
+interface ParsedLine { hours: number; spentDate?: string; resolution?: string; harvest_project_name?: string }
+
+/** One line, and for a card still waiting, the same buttons it had. Pure. */
+export function composeNudge(opts: {
+  checkinId: string; status: string; date: string; today: string; entries: ParsedLine[]
+}): { text: string; blocks?: KnownBlock[] } {
+  const day = friendlyDay(opts.date, opts.today)
+  if (opts.status !== 'parsed') return { text: `Hours for ${day} are still open. A rough split is fine.` }
+  const ready = opts.entries.every((e) => e?.resolution === 'matched' && e.harvest_project_name)
+  // A reply can cover several days, so only claim one day when it is one.
+  const oneDay = opts.entries.every((e) => (e?.spentDate || opts.date) === opts.date)
+  const text = !ready ? `Hours for ${day} need a fix before I can log them.`
+    : oneDay ? `Hours for ${day} aren’t logged yet: ${describeSplit(opts.entries)}.`
+      : `These hours aren’t logged yet: ${opts.entries.map((e) =>
+        `${describeSplit([e])} (${friendlyDay(e.spentDate || opts.date, opts.today)})`).join(', ')}.`
+  return {
+    text,
+    blocks: [
+      { type: 'section', text: { type: 'mrkdwn', text } },
+      { type: 'actions', elements: [
+        ...(ready ? [{ type: 'button' as const, style: 'primary' as const, action_id: 'checkin_confirm', value: opts.checkinId, text: { type: 'plain_text' as const, text: 'Log it' } }] : []),
+        { type: 'button', action_id: 'checkin_redo', value: opts.checkinId, text: { type: 'plain_text', text: 'Change' } },
+      ] },
+    ],
+  }
 }
 
 /**
@@ -152,14 +162,9 @@ export async function nudgePendingCheckins(app: App): Promise<{ nudged: number }
       if (!await checkinActionIsCurrent(r.id, r.status)) continue
       // Name the day: with the window reaching back, "today's hours" would be
       // wrong for anything the reminder catches up on.
-      const when = r.check_in_date === today ? 'today' : `*${r.check_in_date}*`
-      const text =
-        r.status === 'parsed'
-          ? `:wave: Friendly nudge — you have an unconfirmed hours card for ${when}. Review its dates and hours before selecting *Confirm & log*.`
-          : `:wave: Friendly nudge — got a sec to log your hours for ${when}? Just reply with what you worked on.`
       await app.client.chat.postMessage({
         channel: r.dm_channel_id,
-        text,
+        ...composeNudge({ checkinId: r.id, status: r.status, date: r.check_in_date, today, entries: entries as unknown as ParsedLine[] }),
       })
       // Keep 'parsed' status (the card is still actionable) and refresh the
       // nudge timestamp so it is eligible again after the two-day cooldown.

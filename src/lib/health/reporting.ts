@@ -45,8 +45,11 @@ export function planHealthReport(report: HealthReport, previous: HealthRow[], qu
       ...check, ok: before.status === 'up', unknown: before.status === 'unknown', detail: before.detail ?? undefined,
     }
   })
-  const recovery = diff.recovered.length ? '\n' + healthAlertText({ downed: [], recovered: diff.recovered }) : ''
-  return { checks, text: formatHealthDigest(current, report.digest.summary, report.digest.dateLabel) + recovery }
+  const text = [
+    formatHealthDigest(current, report.digest.summary, report.digest.dateLabel),
+    diff.recovered.length ? healthAlertText({ downed: [], recovered: diff.recovered }) : null,
+  ].filter(Boolean).join('\n')
+  return { checks, text: text || null }
 }
 
 /** Both Inngest callers serialize this ENTIRE operation as one env-scoped step.

@@ -94,6 +94,7 @@ import { buildStoryboardModal } from '../../../src/lib/storyboard/modal'
 import { peekIntake, deleteIntake, updateIntake } from '../../../src/lib/storyboard/stash'
 import { extractScriptFromFile } from '../../../src/lib/storyboard/files'
 import { handleCheckinConfirm, handleCheckinRedo, handleCheckinRetryFailed } from '../checkins/confirm'
+import { registerQuickReplyHandlers } from '../checkins/quick-reply'
 import { buildOnboardEditModal, parseOnboardEditSubmission, parseOnboardSubmission } from '../onboarding/modal'
 import { buildConfirmCard } from '../onboarding/keyword'
 import { canOnboard } from '../onboarding/permissions'
@@ -351,6 +352,8 @@ export function registerInteractionHandlers(app: App) {
       )
       .catch((err) => notify(`:warning: NDA send failed — ${err.message || err}`))
   })
+
+  registerQuickReplyHandlers(app)
 
   // ─── Daily hours check-in: Confirm / Redo ─────────────────
   app.action('checkin_confirm', async ({ ack, body, client }) => {
@@ -675,80 +678,7 @@ export function registerInteractionHandlers(app: App) {
   // Both entry points (the inferred-project button and the picker select) carry
   // the JSON `{p: projectId, c: channelId, t: threadTs}` in their value, so we
   // can load the current values and open the modal with a fresh trigger_id.
-  const openUpdateModalFromValue = async (raw: string, body: any, client: any) => {
-    let projectId = '', channelId = '', threadTs: string | undefined
-    try {
-      const parsed = JSON.parse(raw)
-      projectId = parsed.p || ''
-      channelId = parsed.c || ''
-      threadTs = parsed.t || undefined
-    } catch {
-      projectId = raw
-    }
-    // The picker option value carries ONLY the project id (Slack caps a
-    // static_select option value at 75 chars, which a UUID + channel + thread ts
-    // would blow past), so recover the channel/thread from the interaction body.
-    // The thread lives on the source MESSAGE (container has no thread_ts) — mirror
-    // kit_onboard_confirm's `body.message?.thread_ts`.
-    channelId = channelId || (body as any)?.channel?.id || (body as any)?.container?.channel_id || ''
-    threadTs = threadTs || (body as any)?.message?.thread_ts || undefined
-    const actorId = body?.user?.id
-    if (!projectId || !actorId || !body?.trigger_id) return
-    let workspaceId: string
-    try {
-      const { user } = await commandActor(client, actorId, body?.team?.id || '')
-      if (!canUseCommand(user.tier, 'update')) throw new Error('Update not permitted')
-      workspaceId = user.workspaceId
-    } catch {
-      const sourceChannel = body?.channel?.id || body?.container?.channel_id
-      if (sourceChannel) {
-        await client.chat.postEphemeral({
-          channel: sourceChannel, user: actorId, text: 'Only producers and admins can update projects.',
-        })
-      }
-      return
-    }
-    if (projectId.startsWith(LIVE_SLACK_PROJECT_PREFIX)) {
-      const liveChannelId = projectId.slice(LIVE_SLACK_PROJECT_PREFIX.length)
-      try {
-        projectId = await adoptLiveSlackProjectChannel(app, client, workspaceId, liveChannelId)
-      } catch (err: any) {
-        await client.chat.postMessage({
-          channel: channelId || body?.user?.id,
-          text: `:warning: I couldn't link that live Slack project to Kit: ${err?.message || 'unknown error'}`,
-        })
-        return
-      }
-    }
-    let snap
-    try {
-      snap = await loadUpdateSnapshot(projectId, workspaceId)
-    } catch {
-      await client.chat.postMessage({ channel: channelId || body?.user?.id, text: ':warning: I couldn\'t load that project right now — please try again in a moment.' })
-      return
-    }
-    if (!snap) {
-      await client.chat.postMessage({ channel: channelId || body?.user?.id, text: ':warning: I couldn\'t load that project to edit — it may have been archived.' })
-      return
-    }
-    // Only editable projects (never a provisioning-in-progress or a decommissioned
-    // archived/cancelled one) can open the update form.
-    if (!EDITABLE_PROJECT_STATUSES.includes(snap.status)) {
-      const why = snap.status === 'provisioning'
-        ? `*${snap.snapshot.projectName}* is still being provisioned — try updating it once it\'s active.`
-        : `*${snap.snapshot.projectName}* is ${snap.status} and can no longer be updated.`
-      await client.chat.postMessage({ channel: channelId || body?.user?.id, text: `:no_entry: ${why}` })
-      return
-    }
-    try {
-      await client.views.open({
-        trigger_id: body.trigger_id,
-        view: buildUpdateProjectModal({ projectId, workspaceId, channelId, threadTs, snapshot: snap.snapshot }) as any,
-      })
-    } catch (err: any) {
-      console.error('[Bolt] update modal open failed:', err.data?.error || err.message)
-    }
-  }
+  const openUpdateModalFromValue = (raw: string, body: any, client: any) => openUpdateProjectForm(app, raw, body, client)
 
   app.action('kit_open_updateproject_modal', async ({ ack, body, client }) => {
     await ack()
@@ -2818,6 +2748,88 @@ function buildUpdatePreview(
 }
 
 /**
+ * Open the pre-filled update form from a click or a slash command. Returns false
+ * only when Slack refused the form, so the caller can offer a button instead.
+ */
+export async function openUpdateProjectForm(app: App, raw: string, body: any, client: any): Promise<boolean> {
+  let projectId = '', channelId = '', threadTs: string | undefined
+  try {
+    const parsed = JSON.parse(raw)
+    projectId = parsed.p || ''
+    channelId = parsed.c || ''
+    threadTs = parsed.t || undefined
+  } catch {
+    projectId = raw
+  }
+  // The picker option value carries ONLY the project id (Slack caps a
+  // static_select option value at 75 chars, which a UUID + channel + thread ts
+  // would blow past), so recover the channel/thread from the interaction body.
+  // The thread lives on the source MESSAGE (container has no thread_ts) — mirror
+  // kit_onboard_confirm's `body.message?.thread_ts`.
+  channelId = channelId || (body as any)?.channel?.id || (body as any)?.container?.channel_id || ''
+  threadTs = threadTs || (body as any)?.message?.thread_ts || undefined
+  const actorId = body?.user?.id
+  if (!projectId || !actorId || !body?.trigger_id) return false
+  let workspaceId: string
+  try {
+    const { user } = await commandActor(client, actorId, body?.team?.id || '')
+    if (!canUseCommand(user.tier, 'update')) throw new Error('Update not permitted')
+    workspaceId = user.workspaceId
+  } catch {
+    const sourceChannel = body?.channel?.id || body?.container?.channel_id
+    if (sourceChannel) {
+      await client.chat.postEphemeral({
+        channel: sourceChannel, user: actorId, text: 'Only producers and admins can update projects.',
+      })
+    }
+    return true
+  }
+  if (projectId.startsWith(LIVE_SLACK_PROJECT_PREFIX)) {
+    const liveChannelId = projectId.slice(LIVE_SLACK_PROJECT_PREFIX.length)
+    try {
+      projectId = await adoptLiveSlackProjectChannel(app, client, workspaceId, liveChannelId)
+    } catch (err: any) {
+      console.error('[Bolt] adopt live project failed:', err?.message)
+      await client.chat.postMessage({
+        channel: channelId || body?.user?.id,
+        text: 'I couldn’t link this channel to its project, so the form didn’t open. Please try again in a minute.',
+      })
+      return true
+    }
+  }
+  let snap
+  try {
+    snap = await loadUpdateSnapshot(projectId, workspaceId)
+  } catch {
+    await client.chat.postMessage({ channel: channelId || body?.user?.id, text: ':warning: I couldn\'t load that project right now — please try again in a moment.' })
+    return true
+  }
+  if (!snap) {
+    await client.chat.postMessage({ channel: channelId || body?.user?.id, text: ':warning: I couldn\'t load that project to edit — it may have been archived.' })
+    return true
+  }
+  // Only editable projects (never a provisioning-in-progress or a decommissioned
+  // archived/cancelled one) can open the update form.
+  if (!EDITABLE_PROJECT_STATUSES.includes(snap.status)) {
+    const why = snap.status === 'provisioning'
+      ? `*${snap.snapshot.projectName}* is still being provisioned — try updating it once it\'s active.`
+      : `*${snap.snapshot.projectName}* is ${snap.status} and can no longer be updated.`
+    await client.chat.postMessage({ channel: channelId || body?.user?.id, text: `:no_entry: ${why}` })
+    return true
+  }
+  try {
+    await client.views.open({
+      trigger_id: body.trigger_id,
+      view: buildUpdateProjectModal({ projectId, workspaceId, channelId, threadTs, snapshot: snap.snapshot }) as any,
+    })
+  } catch (err: any) {
+    console.error('[Bolt] update modal open failed:', err.data?.error || err.message)
+    return false
+  }
+  return true
+}
+
+/**
  * Resolve the update-project card for a given Slack context: infer the project
  * from the channel when possible, otherwise offer a picker of editable projects.
  * Exported so the /kit update command and the DM keyword can post it.
@@ -2826,11 +2838,14 @@ export async function buildUpdateProjectCardForContext(opts: {
   teamId: string
   workspaceId?: string
   channelId: string
+  /** Where the person asked, when the card itself goes to their DM. */
+  sourceChannelId?: string
   threadTs?: string
   client: any
 }): Promise<any> {
   const workspaceId = opts.workspaceId ?? await resolveWorkspaceId(opts.teamId)
-  const inferred = opts.channelId.startsWith('D') ? null : await findProjectByChannel(workspaceId, opts.channelId)
+  const askedIn = opts.sourceChannelId || opts.channelId
+  const inferred = askedIn.startsWith('D') ? null : await findProjectByChannel(workspaceId, askedIn)
   if (inferred) {
     return buildUpdateProjectCard({ channelId: opts.channelId, threadTs: opts.threadTs, inferred, candidates: [] })
   }
@@ -2839,7 +2854,7 @@ export async function buildUpdateProjectCardForContext(opts: {
     listEditableProjectRows(workspaceId),
     listLiveSlackProjectChannels(opts.client),
   ])
-  const currentLiveChannel = liveChannels.find((channel) => channel.id === opts.channelId)
+  const currentLiveChannel = liveChannels.find((channel) => channel.id === askedIn)
   const liveInferred = currentLiveChannel
     ? { id: `${LIVE_SLACK_PROJECT_PREFIX}${currentLiveChannel.id}`, label: currentLiveChannel.label }
     : null

@@ -1,5 +1,5 @@
 // These are whole replies, not keywords that could occur in a project question.
-const SKIP_REPLY = /^(?:skip(?: (?:my |this |today's )?(?:hours|check[ -]?in)| today| please)?|please skip(?: (?:my |this )?(?:hours|check[ -]?in)| today)?|(?:i(?:'m| am) )?off(?: today)?|no work(?: today)?|(?:i )?didn't work(?: today)?|(?:on )?pto(?: today)?)[.!\s]*$/i
+const SKIP_REPLY = /^(?:skip(?: (?:my |this |today's )?(?:hours|check[ -]?in)| today| please)?|please skip(?: (?:my |this )?(?:hours|check[ -]?in)| today)?|(?:i(?:'m| am) )?off(?: today)?|day off|no work(?: today)?|(?:i )?didn't work(?: today)?|(?:on )?pto(?: today)?)[.!\s]*$/i
 const HOURS = /\b(?:\d+(?:\.\d+)?\s*(?:h|hr|hrs|hour|hours|m|min|mins|minute|minutes)|half\s*(?:an?\s+)?(?:hour|hr)|quarter\s*(?:of\s+an?\s+)?(?:hour|hr))\b/i
 const POSITIONAL_HOURS = /^\d+(?:\.\d+)?(?:[\s,]+\d+(?:\.\d+)?)*$/
 

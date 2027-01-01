@@ -69,7 +69,7 @@ export function sanitizeSharedContext(text: string): string {
 }
 
 export const SHARED_CHANNEL_PRIVACY_REPLY =
-  "I can’t share financial, client-contact, transcript-private, or other sensitive details in a shared channel. Ask me in a private DM; your Kit access level will still be enforced there."
+  'My answer has details I keep out of shared channels. Ask me in a DM and I’ll share what you have access to.'
 
 /** Final output boundary for any non-DM Slack reply. */
 export function guardSharedSlackReply(text: string): string {

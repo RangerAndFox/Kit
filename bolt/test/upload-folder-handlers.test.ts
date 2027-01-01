@@ -114,3 +114,20 @@ it('invalid batch edits block confirmation, and pre-release forms require a fres
   expect(mocks.source).not.toHaveBeenCalled()
   expect(mocks.rpc).not.toHaveBeenCalled()
 })
+const press=(action_id:string,action:Record<string,unknown>)=>handlers.get('folder_action')!({ack:vi.fn(),body:{trigger_id:'trigger',team:{id:'TTEAM'},user:{id:'UPRODUCER'}},action:{action_id,...action},client})
+it('Send goes straight to the final check with the names unchanged, and uploads nothing yet',async()=>{
+  client.views.open.mockResolvedValue({view:{id:'view'}})
+  await press('kit_frame_folder_send',{type:'button',value:JSON.stringify({id:'folder',generation:2})})
+  const view=client.views.update.mock.calls.at(-1)?.[0].view
+  expect(view.callback_id).toBe('kit_frame_folder_confirm')
+  expect(JSON.parse(view.private_metadata).edits).toEqual({prefix:'',suffix:'',find:'',replacement:''})
+  expect(JSON.stringify(view)).toContain('finished rendering')
+  expect(mocks.rpc).not.toHaveBeenCalled()
+})
+it('the overflow choice asks before leaving the files unsent',async()=>{
+  client.views.open.mockResolvedValue({view:{id:'view'}})
+  await press('kit_frame_folder_more',{type:'overflow',selected_option:{value:JSON.stringify({id:'folder',generation:2})}})
+  const view=client.views.update.mock.calls.at(-1)?.[0].view
+  expect(JSON.parse(view.private_metadata).cancel).toBe(true)
+  expect(mocks.rpc).not.toHaveBeenCalled()
+})

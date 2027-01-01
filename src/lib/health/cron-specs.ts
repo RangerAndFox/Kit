@@ -25,6 +25,10 @@ return {
   'pre-meeting-scan': { kind: 'interval', days: WEEKDAYS, tz: 'America/Detroit', label: 'Meeting briefings scan', maxAgeMin: 45,
     enabled: (env) => env.GOOGLE_CALENDAR_INGEST_ENABLED === 'true' },
 
+  // Sends nothing on a good day, so this is how a stopped digest gets noticed.
+  'health-daily-digest': { kind: 'daily', label: 'Morning health check',
+    hour: 9, minute: 0, tz: 'America/New_York', days: WEEKDAYS, graceMin: 120 },
+
   // ── Railway (Bolt) interval crons ──
   'daily-hours-reminder': { kind: 'interval', days: WEEKDAYS, tz: 'America/Detroit', label: 'Daily hours reminder sweep (Railway)', maxAgeMin: 90 },
   'dropbox-inbox-sweep': { kind: 'interval', label: 'Dropbox inbox drain (Railway)', maxAgeMin: 15 },

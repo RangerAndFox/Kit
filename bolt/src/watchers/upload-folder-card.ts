@@ -9,20 +9,28 @@ export function uploadFolderCard(context: FolderContext, label: string): { text:
   const collisions = files.filter(f => f.state === 'collision').length
   const complete = files.filter(f => f.state === 'complete').length
   const blocked = files.filter(f => ['needs_review', 'failed'].includes(f.state)).length
-  const text = pending.length ? `Files were added to Dropbox — ${label}` : `Folder upload — ${label}: ${blocked ? 'verification needed' : active ? 'uploading' : collisions ? 'duplicate review needed' : 'review complete'}`
-  const lines = [`*${escape(label)}*`, `Files were added to <${folderDropboxUrl(folder.folder_path)}|Dropbox>.`]
-  if (pending.length) {
-    lines.push(`${pending.length} file${pending.length === 1 ? '' : 's'} ready for review.`)
-    lines.push('Keep the filenames or batch rename them before uploading.')
-  }
+  const folderName = folder.folder_path.slice(folder.folder_path.lastIndexOf('/') + 1)
+  const count = (n: number) => `${n} ${n === 1 ? 'file' : 'files'}`
+  const where = `<${folderDropboxUrl(folder.folder_path)}|${escape(folderName)}>`
+  const lines: string[] = []
+  if (pending.length) lines.push(`${pending.length} new ${pending.length === 1 ? 'file' : 'files'} for *${escape(label)}*, in ${where}. Send to Frame.io?`)
   const total = complete + active + collisions + blocked
-  if (total) lines.push(`${complete}/${total} uploaded · ${active} in progress`)
-  if (collisions) lines.push(`${collisions} awaiting a duplicate decision.`)
-  if (blocked) lines.push(`${blocked} need verification. Check Frame before retrying.`)
+  const progress = [
+    active && `${count(active)} on the way`,
+    collisions && `${count(collisions)} waiting on a name choice`,
+    blocked && `${count(blocked)} may not have arrived. Check Frame.io before sending again`,
+  ].filter(Boolean).join('. ')
+  if (total) lines.push(`${pending.length ? '' : `*${escape(label)}*, ${where}: `}${complete} of ${total} on Frame.io.${progress ? ` ${progress}.` : ''}`)
+  if (!lines.length) lines.push(`*${escape(label)}*, ${where}: nothing waiting to send.`)
+  const text = pending.length
+    ? `${pending.length} new ${pending.length === 1 ? 'file' : 'files'} for ${label}. Send to Frame.io?`
+    : `${label}, ${folderName}: ${total ? `${complete} of ${total} on Frame.io` : 'nothing waiting to send'}`
   const blocks: KnownBlock[] = [{ type: 'section', text: { type: 'mrkdwn', text: lines.join('\n') } }]
+  const value = JSON.stringify({ id: folder.id, generation: folder.generation })
   if (pending.length) blocks.push({ type: 'actions', elements: [
-    { type: 'button', action_id: 'kit_frame_folder_review', value: JSON.stringify({ id: folder.id, generation: folder.generation }), text: { type: 'plain_text', text: 'UPLOAD TO FRAME' }, style: 'primary' },
-    { type: 'button', action_id: 'kit_frame_folder_cancel', value: JSON.stringify({ id: folder.id, generation: folder.generation }), text: { type: 'plain_text', text: 'CANCEL UPLOAD' } },
+    { type: 'button', action_id: 'kit_frame_folder_send', value, text: { type: 'plain_text', text: 'Send' }, style: 'primary' },
+    { type: 'button', action_id: 'kit_frame_folder_review', value, text: { type: 'plain_text', text: 'Rename first' } },
+    { type: 'overflow', action_id: 'kit_frame_folder_more', options: [{ text: { type: 'plain_text', text: 'Don’t send these' }, value }] },
   ] })
   return { text, blocks }
 }

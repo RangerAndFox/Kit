@@ -78,7 +78,7 @@ it.each([['main DM with fallback thread timestamp', '2.0'], ['existing Assistant
     expect(mocks.postMessage).toHaveBeenCalledTimes(2)
     const [card, receipt] = mocks.postMessage.mock.calls.map(([message]) => message)
     expect(card).toMatchObject({ channel: 'DKIT', text: 'Confirm hours' })
-    expect(receipt).toMatchObject({ channel: 'DKIT', text: expect.stringContaining('Harvest #44') })
+    expect(receipt).toMatchObject({ channel: 'DKIT', text: expect.stringMatching(/^Logged 2h for .+: Rayfin 2\.$/) })
     expect(card).not.toHaveProperty('thread_ts')
     expect(receipt).not.toHaveProperty('thread_ts')
   },
@@ -87,6 +87,6 @@ it.each([['main DM with fallback thread timestamp', '2.0'], ['existing Assistant
 it('keeps the hours parse error in the main chat without creating a check-in', async () => {
   mocks.parse.mockRejectedValueOnce(new Error('parse unavailable'))
   await sendHours('1.0')
-  expect(mocks.postMessage).toHaveBeenCalledExactlyOnceWith({ channel: 'DKIT', text: expect.stringContaining("I couldn't parse that") })
+  expect(mocks.postMessage).toHaveBeenCalledExactlyOnceWith({ channel: 'DKIT', text: expect.stringContaining('I didn’t catch that') })
   expect(mocks.insert).not.toHaveBeenCalled()
 })
