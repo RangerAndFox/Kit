@@ -197,6 +197,44 @@ describe('Kit stays in a conversation it has joined', () => {
     expect(s.post).toHaveBeenCalledWith(expect.not.objectContaining({ thread_ts: expect.anything() }))
   })
 
+  it('answers a follow-up signed by the Claude connector, which tags itself', async () => {
+    says('V5.')
+    const s = slack({ thread: v5Thread })
+    await s.message({ ts: '100.3', thread_ts: '100.0', text: 'so which one now?\n*Sent using* <@UCLAUDE01|Claude>' })
+    expect(s.post).toHaveBeenCalledOnce()
+  })
+
+  it('treats a new question as new, not as the answer to a delivery spec question', async () => {
+    says('Thursday.')
+    appendAssistantTurn('T1', 'C1', 'UALEX', 'It is 23.976. Want me to look for a spec sheet?', true, true)
+    const s = slack({ channel: [person('100.0', 'Lock moved to Thursday')] })
+    await s.mention({ ts: '100.1', text: `<@${KIT}> what day are we locking now?` })
+    expect(createMock.mock.calls[0][0].system.map((part: { text: string }) => part.text).join()).not.toContain('read-only question about')
+    expect(s.post).toHaveBeenCalledWith(expect.objectContaining({ text: 'Thursday.' }))
+  })
+
+  it('still reads a plain reply as the answer to a delivery spec question', async () => {
+    says('Which deliverable?')
+    appendAssistantTurn('T1', 'C1', 'UALEX', 'Which project is this for?', true, true)
+    await slack({}).mention({ ts: '100.1', text: `<@${KIT}> 2653` })
+    expect(createMock.mock.calls[0][0].system.map((part: { text: string }) => part.text).join()).toContain('read-only question about')
+  })
+
+  it('tells Kit what a shared channel withholds, and nothing of the sort in a DM', async () => {
+    says('I can find files and pull review notes.')
+    await slack({}).mention({ ts: '100.0', text: `<@${KIT}> what are you able to do in this channel?` })
+    expect(shown()).toContain('This is a shared channel.')
+    createMock.mockClear()
+    await slack({}).message({ ts: '100.0', channel: 'D1', channel_type: 'im', text: 'who is on the lion spot?' })
+    expect(shown()).not.toContain('This is a shared channel.')
+  })
+
+  it('shows message times in the time zone of the person asking', () => {
+    const at = (timeZone?: string) => renderMessages([person('1798836735.2', 'hi')], { kitId: KIT, names: new Map(), timeZone })[0]
+    expect(at('America/New_York')).toContain('3:52')
+    expect(at()).toContain('12:52')
+  })
+
   it('posts nothing, shows no status and hides errors when it has nothing to add', async () => {
     const s = slack({ channel: [], thread: v5Thread })
     staysSilent()
