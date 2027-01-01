@@ -214,7 +214,7 @@ export async function regenerateAllProjectSummaries(workspaceId: string, opts: {
     .select('project_id, created_at')
     .eq('workspace_id', workspaceId)
     .in('project_id', projectIds)
-    .in('status', ['suggested', 'pending', 'approved'])
+    .in('status', ['pending', 'approved'])
     .order('id').range(from, to))
   for (const a of actionRows || []) {
     if (!a.project_id) continue

@@ -37,3 +37,18 @@ describe('shared-surface privacy boundary', () => {
     assert.equal(guardSharedSlackReply('The next review is Tuesday.'), 'The next review is Tuesday.')
   })
 })
+
+describe('production specs in shared channels', () => {
+  it('lets technical rates through the whole reply', () => {
+    for (const text of [
+      'Confirmed for 2653 · Production Control Center → Project Specs\nFrame Rate: 23.976',
+      'The frame rate is 24 fps.', 'Sample rate 48k, bit-rate 50 Mbps, framerates match.',
+    ]) assert.equal(guardSharedSlackReply(text), text)
+  })
+  it('still blocks pricing, including beside a technical rate', () => {
+    for (const text of [
+      'The day rate is 900.', 'Use the rate card.', 'The rate is 900 a day.', 'Our frame rate card is attached.',
+      'Frame rate is 24 and the day rate is 900.', 'Frame rate: 24. Budget: 35k.', 'The quote is ready.',
+    ]) assert.equal(guardSharedSlackReply(text), SHARED_CHANNEL_PRIVACY_REPLY, text)
+  })
+})

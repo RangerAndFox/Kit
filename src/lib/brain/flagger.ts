@@ -23,7 +23,6 @@
 import Anthropic from '@anthropic-ai/sdk'
 import {
   type Brain,
-  type BrainBullet,
   type BrainProvenance,
   parseBrain,
 } from './format'
@@ -40,8 +39,6 @@ export interface DueWatchItem {
   daysUntil: number
   /** Section the bullet lives in. */
   section: string
-  /** Provenance, for the in-channel flag's source line. */
-  provenance?: BrainProvenance
   /** Stable id used to dedupe against kit_actions. */
   itemKey: string
 }
@@ -68,6 +65,9 @@ const MONTH_DD_RE = new RegExp(
   'i',
 )
 
+/** How long a missed date still counts as news. */
+const OVERDUE_DAYS = 3
+
 const MONTH_INDEX: Record<string, number> = {
   jan: 0, january: 0, feb: 1, february: 1, mar: 2, march: 2, apr: 3, april: 3,
   may: 4, jun: 5, june: 5, jul: 6, july: 6, aug: 7, august: 7,
@@ -90,15 +90,27 @@ export function parseDateFromBullet(text: string, now: Date = new Date()): Date 
     if (month === undefined || !Number.isFinite(day) || day < 1 || day > 31) return null
     let parsed = new Date(year, month, day)
     if (!md[3]) {
-      // If no year supplied and the date already passed, roll forward.
-      const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate())
-      if (parsed.getTime() < todayStart.getTime()) {
+      // No year: a date that just passed is overdue. Older ones mean next year.
+      const oldest = new Date(now.getFullYear(), now.getMonth(), now.getDate() - OVERDUE_DAYS)
+      if (parsed.getTime() < oldest.getTime()) {
         parsed = new Date(year + 1, month, day)
       }
     }
     if (!Number.isNaN(parsed.getTime())) return parsed
   }
   return null
+}
+
+/** Midnight of the studio's current calendar day, in process-local time. */
+function studioDay(now: Date): Date {
+  const [y, m, d] = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Detroit', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).format(now).split('-').map(Number)
+  return new Date(y, m - 1, d)
+}
+
+function dayString(d: Date): string {
+  return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, '0')).join('-')
 }
 
 export interface FindDueOpts {
@@ -110,12 +122,12 @@ export interface FindDueOpts {
 
 /**
  * Walk a parsed brain and return Watchlist items whose dates fall within
- * the lead window OR are already overdue. Deterministic; safe to test.
+ * the lead window, or passed within OVERDUE_DAYS. Older dates are history, not
+ * news. Days are counted on the studio's calendar. Deterministic; safe to test.
  */
 export function findDueWatchlistItems(brain: Brain, opts: FindDueOpts = {}): DueWatchItem[] {
-  const now = opts.now ?? new Date()
+  const today = studioDay(opts.now ?? new Date())
   const leadDays = opts.leadDays ?? 3
-  const horizon = new Date(now.getFullYear(), now.getMonth(), now.getDate() + leadDays)
   const out: DueWatchItem[] = []
   for (const section of brain.sections) {
     if (!WATCHLIST_SECTIONS.has(section.heading)) continue
@@ -123,32 +135,21 @@ export function findDueWatchlistItems(brain: Brain, opts: FindDueOpts = {}): Due
       // Skip placeholder/system bullets — they're not real watch items.
       if (bullet.provenance?.src === 'system') continue
       if (/^no watchlist items/i.test(bullet.text)) continue
-      const date = parseDateFromBullet(bullet.text, now)
+      const date = parseDateFromBullet(bullet.text, today)
       if (!date) continue
-      if (date.getTime() > horizon.getTime()) continue
-      const msPerDay = 24 * 60 * 60 * 1000
-      const daysUntil = Math.floor((date.getTime() - now.getTime()) / msPerDay)
+      // Both are midnights; rounding absorbs a daylight-saving hour.
+      const daysUntil = Math.round((date.getTime() - today.getTime()) / 86_400_000)
+      if (daysUntil > leadDays || daysUntil < -OVERDUE_DAYS) continue
       out.push({
         text: bullet.text,
         dueDate: date,
         daysUntil,
         section: section.heading,
-        provenance: bullet.provenance,
-        itemKey: buildItemKey(brain, bullet),
+        itemKey: simpleHash(bullet.text.trim().toLowerCase()),
       })
     }
   }
   return out
-}
-
-function buildItemKey(brain: Brain, bullet: BrainBullet): string {
-  // Stable key per brain + bullet text. Used to dedupe against
-  // kit_actions so we don't flag the same watch item twice in the
-  // same lead window. Provenance src would be more stable, but it's
-  // optional on bullets.
-  const brainId = brain.frontmatter.brain_id || 'unknown'
-  const hash = simpleHash(bullet.text.trim().toLowerCase())
-  return `${brainId}:${hash}`
 }
 
 function simpleHash(s: string): string {
@@ -383,12 +384,17 @@ export interface KitActionInsertOpts {
   reasoning?: string
 }
 
+export type KitActionResult =
+  | { outcome: 'recorded'; id: string }
+  | { outcome: 'duplicate' }
+  | { outcome: 'failed'; error: string }
+
 /**
- * Insert a kit_actions row for audit; returns the row id (or null when
- * the dedupKey collides with an existing recent suggestion). Mirrors
- * the existing sweep.ts pattern.
+ * Insert a kit_actions row. A failed write is reported separately from a
+ * duplicate: treating the two alike once silenced every deadline alert.
+ * Statuses must satisfy kit_actions_status_check.
  */
-export async function recordKitAction(opts: KitActionInsertOpts): Promise<string | null> {
+export async function recordKitAction(opts: KitActionInsertOpts): Promise<KitActionResult> {
   const sb = createAdminClient()
   const auditDetails = {
     confidence: opts.confidence,
@@ -396,17 +402,20 @@ export async function recordKitAction(opts: KitActionInsertOpts): Promise<string
     payload: opts.payload ?? null,
     dedup_key: opts.dedupKey ?? null,
   }
-  const body = `${opts.description}\n\n${JSON.stringify(auditDetails)}`
   if (opts.dedupKey) {
-    const { data: existing } = await sb
+    // Match the key, not the whole body: the body holds "due in N days",
+    // which changes daily and would make the same item look new each day.
+    const key = JSON.stringify(opts.dedupKey).replace(/[\\%_]/g, '\\$&')
+    const { data: existing, error } = await sb
       .from('kit_actions')
       .select('id')
       .eq('workspace_id', opts.workspaceId)
       .eq('action_type', opts.type)
-      .eq('body', body)
-      .in('status', ['suggested', 'in_progress', 'completed'])
+      .like('body', `%"dedup_key":${key}}`)
+      .in('status', ['auto_sent', 'dismissed'])
       .limit(1)
-    if (existing && existing.length > 0) return null
+    if (error) return actionFailed('lookup', error.message)
+    if (existing && existing.length > 0) return { outcome: 'duplicate' }
   }
   const { data, error } = await sb
     .from('kit_actions')
@@ -414,20 +423,45 @@ export async function recordKitAction(opts: KitActionInsertOpts): Promise<string
       workspace_id: opts.workspaceId,
       project_id: opts.projectId ?? null,
       action_type: opts.type,
-      status: 'suggested',
+      // Nobody has to act on these, so never 'pending': readers list that as
+      // an open to-do.
+      status: 'auto_sent',
+      requires_approval: false,
       title: opts.title,
-      body,
+      body: `${opts.description}\n\n${JSON.stringify(auditDetails)}`,
     })
     .select('id')
     .single()
-  if (error) {
-    console.error('[brain.flagger] kit_actions insert failed:', error.message)
-    return null
-  }
-  return (data as any)?.id || null
+  if (error || !data) return actionFailed('insert', error?.message || 'no row returned')
+  return { outcome: 'recorded', id: data.id }
+}
+
+function actionFailed(step: string, error: string): KitActionResult {
+  console.error(`[brain.flagger] kit_actions ${step} failed:`, error)
+  return { outcome: 'failed', error }
+}
+
+/** Free a claim whose message was not posted, so the next sweep can try again. */
+async function releaseKitAction(id: string): Promise<void> {
+  const { error } = await createAdminClient().from('kit_actions').delete().eq('id', id)
+  if (error) console.error('[brain.flagger] kit_actions release failed:', error.message)
+}
+
+/** Keep the record but show that the alert was not delivered. */
+async function dismissKitAction(id: string): Promise<void> {
+  const { error } = await createAdminClient().from('kit_actions').update({ status: 'dismissed' }).eq('id', id)
+  if (error) console.error('[brain.flagger] kit_actions update failed:', error.message)
 }
 
 // ─── Swept deadline-watch driver ───────────────────────────────────────────
+
+/** Slack answered and did not post the message, so a repeat cannot duplicate it. */
+export class SlackRejectedError extends Error {
+  /** `permanent`: the channel itself is unusable, so trying again is pointless. */
+  constructor(message: string, readonly permanent = false) {
+    super(message)
+  }
+}
 
 export interface DeadlinePostFn {
   (opts: { channelId: string; text: string }): Promise<void>
@@ -444,70 +478,95 @@ export interface SweepDeadlinesResult {
   scanned: number
   flagged: number
   deduped: number
+  failed: number
+}
+
+const CLOSED_PROJECT_STATUSES = new Set(['archived', 'cancelled', 'completed', 'delivered', 'on_hold'])
+
+/** Plain-language alert. No source IDs or internal terms. */
+export function deadlineAlertText(item: DueWatchItem): string {
+  const date = item.dueDate.toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' })
+  const when = item.daysUntil < 0
+    ? `Was due ${date}`
+    : item.daysUntil === 0
+      ? 'Due today'
+      : item.daysUntil === 1
+        ? 'Due tomorrow'
+        : `Due ${date}`
+  const text = item.text
+    .replace(/^[\s⚠️🚨]*(?:\d{4}-\d{2}-\d{2}\s*(?:[—–:-]\s*)?)?/u, '')
+    .replace(/(?<![@A-Z0-9])(U(?=[A-Z]*\d)[A-Z0-9]{8,})\b/g, '<@$1>')
+    .trim()
+  return `${item.daysUntil < 0 ? ':rotating_light:' : ':warning:'} *${when}:* ${text || 'see the project schedule'}`
 }
 
 /**
- * Walk every active brain in the workspace and post deadline flags to
- * each channel for items due within the lead window. Idempotent: dedup
- * keys ensure the same watch item isn't flagged twice in the same
- * (item, lead window) pair.
+ * Post a deadline alert to each open project's channel: once when an item
+ * enters the lead window and once if it passes. The kit_actions row is claimed
+ * before posting, so a retry never posts the same alert twice.
  */
 export async function sweepDeadlines(opts: SweepDeadlinesOpts): Promise<SweepDeadlinesResult> {
   const sb = createAdminClient()
-  const { data: rows } = await sb
+  const { data: rows, error } = await sb
     .from('brains')
     .select('id, project_id, slack_channel, markdown, workspace_id')
     .eq('workspace_id', opts.workspaceId)
-  let scanned = 0
-  let flagged = 0
-  let deduped = 0
+  if (error) throw new Error(`brain deadline sweep: ${error.message}`)
+  const { data: projects, error: projectError } = await sb
+    .from('projects')
+    .select('id, status')
+    .eq('workspace_id', opts.workspaceId)
+  if (projectError) throw new Error(`brain deadline sweep: ${projectError.message}`)
+  const open = new Set((projects || [])
+    .filter((p) => !CLOSED_PROJECT_STATUSES.has(String(p.status)))
+    .map((p) => p.id))
+
+  const result: SweepDeadlinesResult = { scanned: 0, flagged: 0, deduped: 0, failed: 0 }
   for (const row of rows || []) {
-    if (!row.slack_channel || !row.markdown) continue
-    scanned++
+    if (!row.slack_channel || !row.markdown || !row.project_id || !open.has(row.project_id)) continue
+    result.scanned++
     const brain = parseBrain(row.markdown)
-    const due = findDueWatchlistItems(brain, { leadDays: opts.leadDays ?? 3, now: opts.now })
-    for (const item of due) {
-      const actionId = await recordKitAction({
+    for (const item of findDueWatchlistItems(brain, { leadDays: opts.leadDays ?? 3, now: opts.now })) {
+      const dueDate = dayString(item.dueDate)
+      const action = await recordKitAction({
         workspaceId: row.workspace_id,
         projectId: row.project_id,
         type: 'brain_deadline_flag',
-        title: `Deadline approaching: ${shortText(item.text, 80)}`,
-        description: `Brain watchlist item in #${row.slack_channel} due in ${item.daysUntil} day(s).`,
+        title: `Deadline: ${shortText(item.text, 80)}`,
+        description: `Watchlist item due ${dueDate}.`,
         payload: {
           brain_id: row.id,
           section: item.section,
-          due_date: item.dueDate.toISOString().slice(0, 10),
-          days_until: item.daysUntil,
+          due_date: dueDate,
           text: item.text,
         },
         confidence: 1.0,
-        dedupKey: item.itemKey,
+        dedupKey: `${row.id}:${item.itemKey}:${dueDate}:${item.daysUntil < 0 ? 'overdue' : 'upcoming'}`,
       })
-      if (!actionId) {
-        deduped++
+      if (action.outcome === 'duplicate') {
+        result.deduped++
         continue
       }
-      const emoji = item.daysUntil < 0 ? ':rotating_light:' : ':warning:'
-      const when = item.daysUntil < 0
-        ? `was due ${Math.abs(item.daysUntil)} day(s) ago`
-        : item.daysUntil === 0
-          ? 'is due today'
-          : `is due in ${item.daysUntil} day(s)`
-      const sourceLine = item.provenance?.src
-        ? `\n_Source: \`${item.provenance.src}\` (${item.section})_`
-        : ''
-      try {
-        await opts.postFn({
-          channelId: row.slack_channel,
-          text: `${emoji} *Watchlist:* ${item.text} — ${when}.${sourceLine}`,
-        })
-        flagged++
-      } catch (err: any) {
-        console.error('[brain.flagger] deadline post failed:', err?.message || err)
+      if (action.outcome === 'failed') {
+        result.failed++
+        continue
       }
+      try {
+        await opts.postFn({ channelId: row.slack_channel, text: deadlineAlertText(item) })
+      } catch (err: any) {
+        result.failed++
+        console.error('[brain.flagger] deadline post failed:', err?.message || err)
+        // After a timeout Slack may still have posted it, so keep the claim.
+        if (err instanceof SlackRejectedError) {
+          if (err.permanent) await dismissKitAction(action.id)
+          else await releaseKitAction(action.id)
+        }
+        continue
+      }
+      result.flagged++
     }
   }
-  return { scanned, flagged, deduped }
+  return result
 }
 
 function shortText(text: string, max: number): string {
