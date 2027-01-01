@@ -213,10 +213,10 @@ describe('Kit stays in a conversation it has joined', () => {
     expect(s.post).toHaveBeenCalledWith(expect.objectContaining({ text: 'Thursday.' }))
   })
 
-  it('still reads a plain reply as the answer to a delivery spec question', async () => {
+  it.each(['2653', '<https://docs.google.com/document/d/x/edit?usp=sharing>', 'https://www.dropbox.com/scl/x?dl=0'])('still reads "%s" as the answer to a delivery spec question', async (answer) => {
     says('Which deliverable?')
     appendAssistantTurn('T1', 'C1', 'UALEX', 'Which project is this for?', true, true)
-    await slack({}).mention({ ts: '100.1', text: `<@${KIT}> 2653` })
+    await slack({}).mention({ ts: '100.1', text: `<@${KIT}> ${answer}` })
     expect(createMock.mock.calls[0][0].system.map((part: { text: string }) => part.text).join()).toContain('read-only question about')
   })
 

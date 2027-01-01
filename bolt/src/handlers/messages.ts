@@ -499,7 +499,8 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
   const field = !clarifyingGuide && channelType !== 'im' ? specField(messageText) : null
   const deliverySpecInquiry = !clarifyingGuide && (field !== null || isDeliverySpecQuestion(messageText) ||
     // A new question is not the answer Kit was waiting for ("what day do we lock?").
-    (!followup && !commandRequest && !messageText.includes('?') && !isGuidanceQuestion(guidanceInput) && hasPendingDeliverySpec(teamId, channelId, userId) &&
+    // A pasted link is, even with a "?" in its address.
+    (!followup && !commandRequest && !messageText.replace(/<[^>]*>|https?:\/\/\S+/g, '').includes('?') && !isGuidanceQuestion(guidanceInput) && hasPendingDeliverySpec(teamId, channelId, userId) &&
       !(channelType === 'im' && (hasCheckinReplyIntent(messageText, 0) || parseConfirmDecision(messageText)))))
   const guidanceQuestion = !followup && !deliverySpecInquiry && isGuidanceQuestion(guidanceInput)
   if (!followup && await handleGuidanceFollowup({ app, userId, channelId, teamId, threadTs: replyThreadTs, messageTs }, normalizeDmShortcutText(messageText))) return
