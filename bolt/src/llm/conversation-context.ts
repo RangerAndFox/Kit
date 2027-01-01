@@ -68,9 +68,14 @@ function blockText(value: unknown, out: string[] = []): string[] {
   return out
 }
 
+const LINE_BREAKS = /[\r\n\v\f\u0085\u2028\u2029]+/g
+/** Only Kit's renderer may start a line, so a message can't forge another speaker. */
+const oneLine = (value: string) => value.replace(LINE_BREAKS, ' ')
+const indented = (value: string) => value.replace(LINE_BREAKS, '\n    | ')
+
 function fileNames(message: SlackMessage | undefined): string {
   const names = (message?.files || []).map((file) => file.name || file.title).filter(Boolean)
-  return names.length ? ` [files: ${names.join(', ')}]` : ''
+  return names.length ? ` [files: ${oneLine(names.join(', '))}]` : ''
 }
 
 export const isKit = (message: SlackMessage, kitId: string | null) => !!kitId && message.user === kitId
@@ -96,7 +101,7 @@ export function renderMessages(
       timeZone: checkinTimezone(), weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
     })
     const replies = message.reply_count ? ` (${message.reply_count} replies in its thread)` : ''
-    return [`[${when}] ${who}: ${body}${files}${replies}`]
+    return [`[${when}] ${oneLine(who)}: ${indented(body)}${files}${replies}`]
   })
 }
 
