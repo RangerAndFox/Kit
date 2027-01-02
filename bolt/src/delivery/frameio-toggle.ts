@@ -38,12 +38,39 @@ export const FRAMEIO_UPLOADS_TOOL = {
   },
 }
 
+/** Accept the ways a project gets written: "2651", "#2651", "2628_Crunchyroll", "<#C0123ABCD|name>". */
+function normalizeProject(value: unknown): unknown {
+  if (value === null || value === undefined) return undefined
+  if (typeof value !== 'string') return value
+  const text = value.trim()
+  if (!text) return undefined
+  return text.match(/^(?:<#)?(C[A-Z0-9]{6,})(?:\|[^>]*)?>?$/)?.[1]
+    ?? text.match(/^(?:project\s+)?#?(\d{2,6}[A-Za-z]?)(?![A-Za-z0-9])/i)?.[1]
+    ?? text
+}
+
 export const frameioUploadsSchema = z
   .object({
     action: z.enum(['status', 'on', 'off']),
-    project: z.string().trim().regex(/^(?:\d{2,6}[A-Za-z]?|C[A-Z0-9]{6,})$/).optional(),
+    project: z.preprocess(normalizeProject, z.string().regex(/^(?:\d{2,6}[A-Za-z]?|C[A-Z0-9]{6,})$/).optional()),
   })
   .strict()
+
+const SETTING_RE = /\b(?:frame|auto|upload|mirror|sync|import)/i
+const CHANGE_RE = /\b(?:turn|switch|toggle|shut|disabl|deactivat|enabl|re-?enabl|activat|reactivat|stop|start|resum|paus|skip|kill|remov|(?:add|off|no|don['’]?t|keep)\b)/i
+
+/**
+ * Did this person's own message ask for the change? Kit also reads what others
+ * wrote in the channel, and their words must never change a project through
+ * someone else's permission. When unsure, Kit asks instead of changing anything.
+ */
+export function asksForUploadChange(message: string, request: { project?: string }): boolean {
+  return SETTING_RE.test(message) && CHANGE_RE.test(message)
+    && (!request.project || message.toLowerCase().includes(request.project.toLowerCase()))
+}
+
+export const ASK_FOR_UPLOAD_CHANGE =
+  'Nothing changed. To change automatic uploads, tell me in one message, like "turn off Frame.io uploads for project 2651".'
 
 export type FrameioUploadsRequest = z.infer<typeof frameioUploadsSchema>
 
@@ -96,8 +123,8 @@ export async function frameioUploads(
   const project = await resolveToggleProject(opts.workspaceId, opts.channelId, ref)
   if (!project) {
     return named
-      ? "I couldn't find that project, so nothing changed. What's its project number?"
-      : "I don't see a project linked to this channel. Which project number is it?"
+      ? "I couldn't find that project, so nothing changed. Ask me again with its project number, like \"turn off Frame.io uploads for project 2651\"."
+      : "I don't see a project linked to this channel. Ask me again with the project number, like \"is Frame.io upload on for project 2651?\""
   }
 
   const settings = await getProjectSettings(project.id)
