@@ -80,12 +80,19 @@ export async function readUploadsRequest(message: string): Promise<FrameioUpload
   const read = readSchema.safeParse(json)
   if (!read.success || read.data.action === 'none') return null
 
-  const named = read.data.project.trim()
-  // A number they wrote must never be dropped in favour of this channel's project.
-  if (!named) return /(?:^|\D)\d{4}(?!\d)/.test(message.replace(/<[^>]*>/g, ' ')) ? null : { action: read.data.action }
-  const project = named.match(/^(?:<#)?(C[A-Z0-9]{6,})(?:\|[^>]*)?>?$/)?.[1]
-    ?? named.match(/^(?:project\s+)?#?(\d{2,6}[A-Za-z]?)(?![A-Za-z0-9])/i)?.[1]
-  return project && message.includes(project) ? { action: read.data.action, project } : null
+  const named = projectRefs(read.data.project)[0]
+  const written = projectRefs(message)
+  // Any project they wrote is binding. It is never dropped in favour of this
+  // channel's, and a name Kit can't turn into a number is a reason to ask.
+  if (!named) return read.data.project.trim() || written.length ? null : { action: read.data.action }
+  return written.includes(named) ? { action: read.data.action, project: named } : null
+}
+
+/** Channel ids and studio project numbers ("2651", "2612B") in the text. */
+function projectRefs(text: string): string[] {
+  const channels = [...text.matchAll(/<#(C[A-Z0-9]+)(?:\|[^>]*)?>/g)].map((match) => match[1])
+  const numbers = [...text.replace(/<[^>]*>/g, ' ').matchAll(/(?<![A-Za-z0-9])\d{4,5}[A-Za-z]?(?![A-Za-z0-9])/g)].map((match) => match[0].toUpperCase())
+  return [...channels, ...numbers]
 }
 
 /**
@@ -112,14 +119,13 @@ async function resolveToggleProject(
     return data || null
   }
 
+  // Codes look like "2651", "2612B" or "2651-retail". Anything but one match changes nothing.
   const byNumber = async (num: string) => {
-    const tryPattern = async (pattern: string) => {
-      let q = sb.from('projects').select('id, name')
-      if (workspaceId) q = q.eq('workspace_id', workspaceId)
-      const { data } = await q.ilike('project_code', pattern).limit(1).maybeSingle()
-      return data || null
-    }
-    return (await tryPattern(`${num}%`)) || (await tryPattern(`%${num}%`))
+    let q = sb.from('projects').select('id, name, project_code')
+    if (workspaceId) q = q.eq('workspace_id', workspaceId)
+    const { data } = await q.ilike('project_code', `${num}%`).limit(50)
+    const matches = (data || []).filter((row) => String(row.project_code).toUpperCase().split('-')[0] === num.toUpperCase())
+    return matches.length === 1 ? matches[0] : null
   }
 
   if (ref?.channelId) return byChannel(ref.channelId)
@@ -137,7 +143,7 @@ export async function frameioUploads(
   const project = await resolveToggleProject(opts.workspaceId, opts.channelId, ref)
   if (!project) {
     return named
-      ? "I couldn't find that project, so nothing changed. Ask me again with its project number, like \"turn off Frame.io uploads for project 2651\"."
+      ? "I couldn't match that to one project, so nothing changed. Ask me again with its project number, like \"turn off Frame.io uploads for project 2651\"."
       : "I don't see a project linked to this channel. Ask me again with the project number, like \"is Frame.io upload on for project 2651?\""
   }
 

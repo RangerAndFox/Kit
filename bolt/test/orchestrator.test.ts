@@ -198,6 +198,8 @@ describe('runOrchestrator', () => {
     ['the project is not in the message', 'turn off uploads', reads('off', '2651')],
     ['the project it names was left out', 'turn off uploads for 2600', reads('off')],
     ['the project is only a name', 'turn off uploads for the Crunchyroll one', reads('off', 'the Crunchyroll one')],
+    ['the channel it links was left out', 'turn off uploads for <#C0123ABCD|proj-2600>', reads('off')],
+    ['the name only starts with a number', 'turn off uploads for the 30 Rock promo', reads('off', 'the 30 Rock promo')],
     ['the reading is cut off', 'turn off uploads', { stop_reason: 'max_tokens', content: [{ type: 'text', text: '{"action":"of' }] }],
     ['the reading is not valid', 'turn off uploads', { stop_reason: 'end_turn', content: [{ type: 'text', text: 'off' }] }],
   ])('changes nothing when %s', async (_why, message, reading) => {
