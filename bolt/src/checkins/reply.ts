@@ -442,6 +442,25 @@ export function buildConfirmBlocks(opts: {
 }
 
 /**
+ * Kit answered this message as conversation, so the recovery poll must not
+ * read it later as hours. Moves the check-in's cursor past it and leaves it open.
+ */
+export async function passOverCheckinReply(open: OpenCheckin, messageTs: string): Promise<void> {
+  const sb = createAdminClient()
+  const { data: claimed, error } = await sb.rpc('claim_checkin_reply', {
+    p_checkin_id: open.id,
+    p_reply_timestamps: [messageTs],
+  })
+  if (error) console.warn(`[checkin-reply] could not pass over ${open.id}: ${error.message}`)
+  if (!claimed) return
+  await sb
+    .from('daily_hours_checkins')
+    .update({ status: 'sent', updated_at: new Date().toISOString() })
+    .eq('id', open.id)
+    .eq('status', 'replied')
+}
+
+/**
  * Handle a DM reply when an open check-in exists.
  * Returns true if the message was handled (caller should NOT route to orchestrator).
  *
@@ -457,10 +476,12 @@ export async function handleCheckinReply(opts: {
   replyText: string
   replyTs: string
   replyTimestamps?: string[]
+  /** Kit read the conversation and replyText is its summary of the hours reported. */
+  readByKit?: boolean
 }): Promise<boolean> {
   const { app, open, replyText, replyTs } = opts
   if (!open.dm_channel_id) return false
-  if (!hasCheckinReplyIntent(replyText, open.candidate_projects?.length ?? 0)) return false
+  if (!opts.readByKit && !hasCheckinReplyIntent(replyText, open.candidate_projects?.length ?? 0)) return false
   const sb = createAdminClient()
 
   // Claim the row (compare-and-set on the open statuses) so two rapid
@@ -487,7 +508,7 @@ export async function handleCheckinReply(opts: {
       .eq('status', 'replied')
 
   // Only explicit intent can skip a check-in. The model cannot set this status.
-  if (isExplicitCheckinSkip(replyText)) {
+  if (!opts.readByKit && isExplicitCheckinSkip(replyText)) {
     const { data: skipped, error: skipError } = await sb
       .from('daily_hours_checkins')
       .update({ status: 'skipped', updated_at: new Date().toISOString() })

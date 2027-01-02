@@ -12,8 +12,13 @@ export function looksLikeHoursIntent(text: string): boolean {
 }
 
 export function hasCheckinReplyIntent(text: string, candidateCount: number): boolean {
+  return looksLikeHoursIntent(text) || isExactCheckinReply(text, candidateCount)
+}
+
+/** The whole message is a skip, or one number per suggested project. Anything else needs reading. */
+export function isExactCheckinReply(text: string, candidateCount: number): boolean {
   const reply = text.trim()
-  if (isExplicitCheckinSkip(reply) || looksLikeHoursIntent(reply)) return true
+  if (isExplicitCheckinSkip(reply)) return true
   if (!candidateCount || !POSITIONAL_HOURS.test(reply)) return false
   const hours = reply.split(/[\s,]+/).map(Number)
   const total = hours.reduce((sum, value) => sum + value, 0)

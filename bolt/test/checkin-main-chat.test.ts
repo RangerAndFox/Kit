@@ -3,8 +3,9 @@ import type { App } from '@slack/bolt'
 
 const mocks = vi.hoisted(() => ({
   database: vi.fn(), insert: vi.fn(), readCheckin: vi.fn(), parse: vi.fn(),
-  getTask: vi.fn(), logHours: vi.fn(), postMessage: vi.fn(),
+  getTask: vi.fn(), logHours: vi.fn(), postMessage: vi.fn(), createMock: vi.fn(),
 }))
+vi.mock('@anthropic-ai/sdk', () => ({ default: class { messages = { create: mocks.createMock } } }))
 vi.mock('../../src/lib/supabase/admin', () => ({ createAdminClient: mocks.database }))
 vi.mock('../src/checkins/user-tz', () => ({ resolveUserTimezone: async () => 'America/Los_Angeles' }))
 vi.mock('../src/checkins/reply', async () => ({
@@ -33,6 +34,9 @@ const staff = { id: 'staff', slack_user_id: 'U1', employment_type: 'employee', h
 
 beforeEach(() => {
   vi.resetAllMocks()
+  mocks.createMock.mockResolvedValue({ stop_reason: 'tool_use', content: [
+    { type: 'tool_use', id: 'h', name: 'log_hours', input: { report: '2h on Rayfin', also_asked: false } },
+  ] })
   mocks.parse.mockResolvedValue({ entries: [{ projectQuery: 'Rayfin', hours: 2 }] })
   mocks.getTask.mockResolvedValue({ id: 33, name: 'Production' })
   mocks.logHours.mockImplementation(async ({ spentDate }) => ({

@@ -42,10 +42,10 @@ it('preview identifies retention and offers Offboard/Edit/Cancel without posting
  const output=JSON.stringify(offboardingOutcome({...request(),status:'partial'}))
  expect(output).toContain('Retry failed steps');expect(output).not.toContain('Project memberships removed')
 })
-it.each(['Kit offboard Alex from project 2637','offboard an artist','Please remove artist Alex from 2637'])('routes %s only to private offboarding',text=>expect(parseFastCommand(text)?.command).toBe('offboard'))
+it.each(['/kit offboard Alex from project 2637','offboard an artist','Please remove artist Alex from 2637'])('routes %s only to private offboarding',text=>expect(parseFastCommand(text)?.command).toBe('offboard'))
 it.each(['Do not offboard Alex','How do I offboard an artist?','"offboard Alex"'])('does not execute non-action text %s',text=>expect(parseFastCommand(text)).toBeNull())
 it('guidance describes offboarding, not project deletion',()=>expect(parseGuidanceCommand('How do I remove an artist from a project?')).toBe('offboard'))
-it('preserves literal project and person hints',()=>expect(parseFastCommand('remove Alex from project 2637')).toEqual({command:'offboard',args:'Alex from project 2637'}))
+it('preserves literal project and person hints',()=>expect(parseFastCommand('remove <@U123> from project 2637')).toEqual({command:'offboard',args:'<@U123> from project 2637'}))
 it('explains offboarding without starting it',()=>expect(parseGuidanceCommand('What is offboarding?')).toBe('offboard'))
 it('pages large project rosters below Slack limits and rejects invalid page values',()=>{
  expect(projectPageRange(0)).toEqual([0,90]);expect(projectPageRange(2)).toEqual([180,270])

@@ -20,8 +20,12 @@ import type { App } from '@slack/bolt'
 import { createAdminClient } from '../../../src/lib/supabase/admin'
 import { hasCheckinReplyIntent } from './reply-intent'
 import { checkinDateMinusDays } from './date'
+import { answersHoursCard } from './hours-card'
 import { extractReplyBurst, type SlackMessageLike } from './recovery'
 import { handleCheckinReply, handleParsedCheckinText, parseConfirmDecision } from './reply'
+
+/** Longer than Kit's live reply can take. */
+const LIVE_REPLY_SECONDS = 180
 
 export interface RecoverableCheckin {
   id: string
@@ -39,7 +43,7 @@ export interface ReplyRecoveryDeps {
   loadOpen(): Promise<RecoverableCheckin[]>
   readMessages(row: RecoverableCheckin): Promise<SlackMessageLike[]>
   handle(row: RecoverableCheckin, replyText: string, replyTs: string, replyTimestamps: string[]): Promise<boolean>
-  handleParsed(row: RecoverableCheckin, replyText: string): Promise<boolean>
+  handleParsed(row: RecoverableCheckin, replyText: string, replyTs: string): Promise<boolean>
 }
 
 export interface ReplyRecoveryTally {
@@ -155,14 +159,19 @@ export function makeReplyRecoveryDeps(app: App): ReplyRecoveryDeps {
       for (const message of [...(history.messages || []), ...threadMessages]) {
         if (message?.ts && Number(message.ts) > Number(afterTs)) byTs.set(message.ts, message)
       }
-      return messagesForRecovery([...byTs.values()], row, nextPromptTs)
+      const waiting = messagesForRecovery([...byTs.values()], row, nextPromptTs)
+      // Kit may still be reading a new message. Only pick up what it has missed.
+      const newest = Math.max(0, ...waiting.filter((message) => message.user === row.slack_user_id).map((message) => Number(message.ts)))
+      return newest > Date.now() / 1000 - LIVE_REPLY_SECONDS ? [] : waiting
     },
 
     handle(row, replyText, replyTs, replyTimestamps) {
       return handleCheckinReply({ app, open: row as any, replyText, replyTs, replyTimestamps })
     },
 
-    handleParsed(row, replyText) {
+    async handleParsed(row, replyText, replyTs) {
+      // A "yes" to something else Kit asked must not log these hours.
+      if (!await answersHoursCard({ app, channelId: row.dm_channel_id as string, messageTs: replyTs })) return false
       return handleParsedCheckinText({
         app,
         slackUserId: row.slack_user_id,
@@ -198,7 +207,7 @@ export async function recoverMissedCheckinReplies(
         continue
       }
       const handled = row.status === 'parsed'
-        ? await deps.handleParsed(row, burst.text)
+        ? await deps.handleParsed(row, burst.text, burst.ts)
         : await deps.handle(row, burst.text, burst.ts, burst.messageTimestamps)
       if (handled) tally.recovered++
       else tally.ignored++

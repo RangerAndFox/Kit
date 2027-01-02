@@ -6,7 +6,7 @@ const { sendIntake, findCheckin, parseCheckin, confirmCheckin, orchestrate } = v
 vi.mock('../src/handlers/newproject-intake', async () => ({
   ...await vi.importActual('../src/handlers/newproject-intake'), sendNewProjectIntake: sendIntake,
 }))
-vi.mock('../src/checkins/reply', () => ({ findOpenCheckin: findCheckin, handleCheckinReply: parseCheckin, handleParsedCheckinText: confirmCheckin }))
+vi.mock('../src/checkins/reply', async () => ({ ...await vi.importActual('../src/checkins/reply'), findOpenCheckin: findCheckin, handleCheckinReply: parseCheckin, handleParsedCheckinText: confirmCheckin }))
 vi.mock('../src/llm/orchestrator', () => ({ runOrchestrator: orchestrate }))
 import { handleConversationalMessage, handleDmShortcut, registerMessageHandlers } from '../src/handlers/messages'
 
@@ -55,11 +55,10 @@ describe('new-project incident routing regression', () => {
     expect(await handleDmShortcut({ client: {} } as unknown as App, { channelId: 'D_PRODUCER', userId: 'U_PRODUCER', teamId: 'T1', text })).toBe(false)
     expect(sendIntake).not.toHaveBeenCalled()
   })
-  it('leaves a real hours reply in the check-in workflow', async () => {
-    parseCheckin.mockResolvedValueOnce(true)
-    await handleConversationalMessage({ app: { client: {} } as unknown as App, channelId: 'D_PRODUCER', userId: 'U_PRODUCER', teamId: 'T1', messageText: '4 hours on the new project yesterday', messageTs: '2.0', threadTs: '1.0', channelType: 'im', isDirectMention: false })
-    expect(parseCheckin).toHaveBeenCalledOnce()
+  it('lets Kit read an hours reply instead of opening a project form', async () => {
+    orchestrate.mockResolvedValueOnce({ reply: '', awaitingClarification: false })
+    await handleConversationalMessage({ app: { client: { chat: { postMessage: vi.fn() } } } as unknown as App, channelId: 'D_PRODUCER', userId: 'U_PRODUCER', teamId: 'T1', messageText: '4 hours on the new project yesterday', messageTs: '2.0', threadTs: '1.0', channelType: 'im', isDirectMention: false })
+    expect(orchestrate).toHaveBeenCalledWith(expect.objectContaining({ logHours: expect.any(Function) }))
     expect(sendIntake).not.toHaveBeenCalled()
-    expect(orchestrate).not.toHaveBeenCalled()
   })
 })

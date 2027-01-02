@@ -43,7 +43,8 @@ describe('buildSpecialistTools', () => {
   it('returns harvest action tools namespaced with harvest_ prefix', () => {
     const tools = buildSpecialistTools('harvest')
     const names = tools.map((t) => t.name)
-    expect(names).toContain('harvest_log_time')
+    // Hours go through the confirmation card, never straight to Harvest.
+    expect(names).not.toContain('harvest_log_time')
     expect(names).toContain('harvest_get_budget')
     expect(names).toContain('harvest_find_projects')
   })
@@ -60,14 +61,14 @@ describe('buildSpecialistTools', () => {
 
   it('tool description carries the capability description', () => {
     const tools = buildSpecialistTools('harvest')
-    const logTime = tools.find((t) => t.name === 'harvest_log_time')!
-    expect(logTime.description.toLowerCase()).toContain('log a time entry')
+    const budget = tools.find((t) => t.name === 'harvest_get_budget')!
+    expect(budget.description.toLowerCase()).toContain('budget')
   })
 
   it('tool input_schema is a permissive object accepting any payload', () => {
     const tools = buildSpecialistTools('harvest')
-    const logTime = tools.find((t) => t.name === 'harvest_log_time')!
-    expect(logTime.input_schema.type).toBe('object')
-    expect(JSON.stringify(logTime.input_schema)).toMatch(/project/i)
+    const budget = tools.find((t) => t.name === 'harvest_get_budget')!
+    expect(budget.input_schema.type).toBe('object')
+    expect(JSON.stringify(budget.input_schema)).toMatch(/project/i)
   })
 })

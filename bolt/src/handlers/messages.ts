@@ -27,7 +27,9 @@ import { createAdminClient } from '../../../src/lib/supabase/admin'
 import { guardSharedSlackReply } from '../../../src/lib/privacy/shared-surface'
 import { resolveUserContext } from '../../../src/lib/inngest/access-control'
 import { messageHasFrameIoLink, handleFrameIoLink } from '../../../src/lib/frameio/slack-handler'
-import { handleAdhocHoursEntry, looksLikeHoursIntent } from '../checkins/adhoc'
+import { handleAdhocHoursEntry } from '../checkins/adhoc'
+import { answersHoursCard } from '../checkins/hours-card'
+import { ASK_FOR_HOURS } from '../checkins/log-hours-tool'
 import { handleOnboardKeyword, isOnboardTrigger } from '../onboarding/keyword'
 import { getPendingOnboarding } from '../onboarding/state'
 import { isNoteTrigger } from '../notes/keyword'
@@ -44,7 +46,7 @@ import { conversationContextEnabled, couldBeForKit, isKit, isTypedMessage, loadC
 import { appendAssistantTurn, hasPendingClarification, hasPendingDeliverySpec } from '../llm/memory'
 import { confirmedChannelSpecs, specField } from './confirmed-specs'
 import { deliverySpecFollowup, isDeliverySpecQuestion } from '../llm/delivery-spec'
-import { hasCheckinReplyIntent } from '../checkins/reply-intent'
+import { hasCheckinReplyIntent, isExactCheckinReply } from '../checkins/reply-intent'
 import { setThinking, clearThinking } from '../llm/status'
 import { stashIntake } from '../../../src/lib/storyboard/stash'
 import { projectNameFromFilename } from '../../../src/lib/storyboard/parser'
@@ -64,6 +66,7 @@ import {
   handleCheckinReply,
   handleParsedCheckinText,
   parseConfirmDecision,
+  passOverCheckinReply,
 } from '../checkins/reply'
 
 /**
@@ -514,34 +517,21 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
   }
   if (!followup && !guidanceQuestion && !deliverySpecInquiry && await handleNaturalCommandShortcut({ app, userId, channelId, teamId, threadTs: replyThreadTs, messageTs }, normalizeDmShortcutText(messageText))) return
 
-  // ── Daily-hours check-in interception ─────────────────────
-  // If this is a verified DM and the user has an open
-  // check-in for today, route the reply to the check-in parser instead
-  // of the orchestrator. Prevents Kit from "having a conversation"
-  // about hours when we already asked a structured question.
+  // ── Daily-hours check-in ─────────────────────────────────
+  // Only replies that can't mean anything else are handled here: a skip, one
+  // number per suggested project, or a yes/redo straight after the hours card.
+  // Kit reads everything else and decides whether it reports hours.
   // A channel thread is NOT a DM, even when it has a reply-thread timestamp.
-  if (channelType === 'im' && !guidanceQuestion && !deliverySpecInquiry && !commandRequest) {
+  let openCheckin: Awaited<ReturnType<typeof findOpenCheckin>> = null
+  if (channelType === 'im' && !guidanceQuestion && !deliverySpecInquiry) {
     const open = await findOpenCheckin(userId)
-    if (open?.dm_channel_id === channelId) {
-      const handled = await handleCheckinReply({
-        app,
-        open,
-        replyText: messageText,
-        replyTs: messageTs,
-      })
-      if (handled) return
+    if (open?.dm_channel_id === channelId) openCheckin = open
+    if (openCheckin && isExactCheckinReply(messageText, openCheckin.candidate_projects?.length ?? 0)) {
+      if (await handleCheckinReply({ app, open: openCheckin, replyText: messageText, replyTs: messageTs })) return
     }
-
-    // Parsed check-in awaiting confirmation: a typed "yes"/"redo" completes
-    // it — the buttons' click events travel a Slack path that has proven
-    // unreliable, so the flow can't depend on them.
-    const confirmed = await handleParsedCheckinText({
-      app,
-      slackUserId: userId,
-      replyText: messageText,
-      responseChannelId: channelId,
-    })
-    if (confirmed) return
+    if (parseConfirmDecision(messageText) && await answersHoursCard({ app, channelId, messageTs, threadTs: replyThreadTs })) {
+      if (await handleParsedCheckinText({ app, slackUserId: userId, replyText: messageText, responseChannelId: channelId })) return
+    }
   }
 
   // Resolve workspace + user context. Workspace id and the user's email are
@@ -583,23 +573,7 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
       return
     }
 
-    // ── Fast path 2: Ad-hoc hours entry ─────────────────────
-    // If this is a verified DM and the message mentions hours,
-    // route it through the same parse/confirm/log pipeline as the daily
-    // check-in. Falls through to the orchestrator if the LLM determines
-    // the message isn't actually a time entry.
-    if (channelType === 'im' && looksLikeHoursIntent(messageText)) {
-      const handled = await handleAdhocHoursEntry({
-        app,
-        slackUserId: userId,
-        channelId,
-        messageText,
-        messageTs,
-      })
-      if (handled) return
-    }
-
-    // ── Fast path 3: Freelancer onboarding ──────────────────
+    // ── Fast path 2: Freelancer onboarding ──────────────────
     // Triggers when:
     //  - "@Kit onboard …" (or "onboard …" in a DM) is mentioned, OR
     //  - This user has a pending onboarding flow in this channel (they're
@@ -619,7 +593,7 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
       if (handled) return
     }
 
-    // ── Fast path 3.5: Role management ──────────────────────
+    // ── Fast path 3: Role management ──────────────────────
     // Admin says "make @X a producer" / "@X role" in chat. Slash commands
     // aren't available in the Assistant/DM pane, so we handle it here.
     // Non-admins / non-matches fall through (handler returns false).
@@ -683,6 +657,9 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
           `. When the user says "this project" or omits a project, they mean this one.]`,
       )
     }
+    if (openCheckin) {
+      contextLines.push(`[You asked this person for their hours for ${openCheckin.check_in_date} and they haven't answered yet. This message may or may not be about that.]`)
+    }
     if (channelType !== 'im') {
       // guardSharedSlackReply withholds the whole reply, so a harmless answer
       // that only names these topics ("I can look up budgets") would be lost.
@@ -696,6 +673,7 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
     const conversation = followup || await loadConversationContext({
       app, channelId, messageTs, threadTs: replyThreadTs, kitId: await getBotUserId(app), timeZone: await lookupTimeZone(app, userId),
     })
+    let reportedHours = false
     const { reply, guidance, guidanceClarification } = await runOrchestrator({
       teamId,
       workspaceId,
@@ -711,7 +689,17 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
       isDirectMessage: channelType === 'im',
       frameioUploads: (request) => frameioUploads(request, { channelId, userId, workspaceId, caller: user }),
       openCommand: (request) => offerNaturalCommand({ app, userId, teamId, channelId, threadTs: replyThreadTs, messageTs }, request),
+      logHours: channelType !== 'im' ? undefined : async (report) => {
+        reportedHours = true
+        const handled = openCheckin
+          ? await handleCheckinReply({ app, open: openCheckin, replyText: report, replyTs: messageTs, readByKit: true })
+          : await handleAdhocHoursEntry({ app, slackUserId: userId, channelId, messageText: report, messageTs })
+        return handled ? '' : ASK_FOR_HOURS
+      },
     })
+    if (openCheckin && !reportedHours && hasCheckinReplyIntent(messageText, 0)) {
+      await passOverCheckinReply(openCheckin, messageTs).catch((err) => console.warn('[Bolt] check-in pass-over failed:', err?.message || err))
+    }
 
     if (!reply) return // Kit chose silence, or a command surface (e.g. the update picker) already replied.
     postingReply = true

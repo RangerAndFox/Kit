@@ -22,7 +22,8 @@ describe('all-command natural language catalog', () => {
     ['Archive project 9999', 'archive', '9999'],
     ['Please delete project 9999', 'delete', 'project'],
     ['Add a new freelancer', 'onboard', ''],
-    ['Onboard Alex alex@example.com to 9999', 'onboard', 'Alex alex@example.com to 9999'],
+    ['/kit onboard Alex alex@example.com to 9999', 'onboard', 'Alex alex@example.com to 9999'],
+    ['Add <@U123> to project 9999', 'onboard', '<@U123> to project 9999'],
     ['Show me the status of project 9999', 'status', '9999'],
     ['Create a new storyboard', 'storyboard', ''],
     ['Resume storyboard job test-id', 'storyboard', 'resume test-id'],
@@ -35,7 +36,7 @@ describe('all-command natural language catalog', () => {
     ['Check render jobs', 'render', 'status'],
     ['Show accessibility status', 'access', 'status'],
     ['Convert my SRT to VTT', 'access', 'convert'],
-    ['Celebrate we finished the cut', 'celebrate', 'we finished the cut'],
+    ['/kit celebrate we finished the cut', 'celebrate', 'we finished the cut'],
     ['Save birthday for <@U123> 03-14', 'birthday', '<@U123> 03-14'],
     ['Refresh the project brain', 'brain', ''],
     ['Please give <@U123> admin access', 'role', '<@U123> admin'],
@@ -43,8 +44,8 @@ describe('all-command natural language catalog', () => {
     ['Preview projects from Harvest', 'sync-projects', ''],
     ['Preview missing time logs', 'backfill-time', ''],
     ['Post a timesheet meme', 'meme', ''],
-    ['Remember that client approved boards for 9999', 'note', '9999 | client approved boards'],
-    ['pilot readiness', 'pilot', 'readiness'],
+    ['Note for 9999: client approved boards', 'note', '9999 | client approved boards'],
+    ['/kit pilot readiness', 'pilot', 'readiness'],
   ])('%s → %s', (text, command, args) => {
     expect(parseFastCommand(text)).toEqual({ command, args })
     expect(isCommandRequest(text)).toBe(true)
@@ -56,6 +57,15 @@ describe('all-command natural language catalog', () => {
     '"post a meme"', '> give <@U123> admin access', 'Allyson said make <@U123> an admin',
     'Do not turn off auto upload for 9999',
   ])('does not dispatch quoted/negative/incidental text: %s', (text) => {
+    expect(parseFastCommand(text)).toBeNull()
+  })
+  it.each([
+    'help me find the hero file', 'update me on Rayfin', 'delete that last comment', 'render looks great',
+    'status update on Rayfin?', 'deliver by Friday?', 'workers are down again', 'access to the Dropbox folder is broken',
+    'Remember when we delivered the teaser for Microsoft?', 'remember the client hates teal',
+    'add the new logo to project 2651', 'remove the watermark from project 2651',
+    'delete the project folder', 'change the project deadline to Friday', 'celebrate with the team later?',
+  ])('leaves everyday wording for Kit to read: %s', (text) => {
     expect(parseFastCommand(text)).toBeNull()
   })
   it('preserves the target mention, removing only real relay attribution', () => {
