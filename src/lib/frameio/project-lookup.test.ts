@@ -15,7 +15,7 @@ const ROWS = [
   row('2701', '10th Year', null), row('2701-SilentHouse', 'Stadium', 71),
   row('2630A-Internal', 'Marshmallow Man', 30), row('2630B', 'Halloween', 31),
   row('2642-Microsoft', 'CS Teams', 42), row('2642b-Microsoft', 'Customer Service Sizzle', 43),
-  row('2640-Microsoft', 'Sales Sizzle', null),
+  row('2640-Microsoft', 'Sales Sizzle', null), row('2501-Old', 'Legacy', null, { external_ids: { frameio_project_id: id(25) } }),
 ]
 function find(payload: Record<string, unknown>, remote: Array<Record<string, unknown>> = []) {
   let searched = false
@@ -37,6 +37,7 @@ describe('findFrameioProject', () => {
       assert.equal((await found({ project })).id, id(51), project)
     }
     assert.equal((await found({ projectId: '2651' })).id, id(51))
+    assert.equal((await found({ project: '2501' })).id, id(25))
     assert.equal((await found({ project: 2651 })).id, id(51))
   })
   it('keeps lettered numbers apart and lists them when the letter is missing', async () => {

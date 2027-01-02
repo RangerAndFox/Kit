@@ -17,6 +17,7 @@ export interface KitProjectRow {
   status: string | null
   slack_channel_id: string | null
   external_links: unknown
+  external_ids?: unknown
 }
 
 export interface FrameioLookupDeps {
@@ -37,7 +38,7 @@ async function loadWorkspaceProjects(workspaceId: string): Promise<KitProjectRow
   const rows: KitProjectRow[] = []
   for (let from = 0; ; from += PAGE_SIZE) {
     const { data, error } = await db.from('projects')
-      .select('name, client, project_code, status, slack_channel_id, external_links')
+      .select('name, client, project_code, status, slack_channel_id, external_links, external_ids')
       .eq('workspace_id', workspaceId).order('id').range(from, from + PAGE_SIZE - 1)
     if (error) throw new Error(`Could not read Kit projects: ${error.message}`)
     rows.push(...(data || []))
@@ -45,13 +46,14 @@ async function loadWorkspaceProjects(workspaceId: string): Promise<KitProjectRow
   }
 }
 
-const links = (row: KitProjectRow): Record<string, unknown> =>
-  row.external_links && typeof row.external_links === 'object' && !Array.isArray(row.external_links)
-    ? row.external_links as Record<string, unknown> : {}
+const record = (value: unknown): Record<string, unknown> =>
+  value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+const links = (row: KitProjectRow) => record(row.external_links)
 
 function linkedId(row: KitProjectRow): string | null {
-  const { frameio_id, frameio, frameio_url } = links(row)
-  for (const value of [frameio_id, frameio, frameio_url]) {
+  const { frameio_id, frameio_project_id, frameio, frameio_url } = links(row)
+  const ids = record(row.external_ids)
+  for (const value of [frameio_id, frameio_project_id, ids.frameio_id, ids.frameio_project_id, frameio, frameio_url]) {
     const id = typeof value === 'string' ? value.trim().match(PROVIDER_ID)?.[1] : null
     if (id) return id.toLowerCase()
   }

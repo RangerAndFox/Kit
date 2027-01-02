@@ -76,7 +76,16 @@ describe('runOrchestrator', () => {
     ['does not count a question as evidence', '[Fri, Jan 1, 6:41 PM] Stephen: is it 23.976?', 'It is 23.976.', false],
     ['does not count its own earlier post', '[Fri, Jan 1, 6:41 PM] Kit (you): it is 23.976.', 'It is 23.976.', false],
     ['does not mistake a time for a frame rate', '[Fri, Jan 1, 6:24 PM] Stephen: call at 24:30.', 'It is 24 fps.', false],
-    ['accepts a rate written without fps', '[Fri, Jan 1, 6:41 PM] Stephen: deliver at 24.', 'It is 24 fps.', true],
+    ['accepts a rate named as the frame rate', '[Fri, Jan 1, 6:41 PM] Stephen: frame rate is 24.', 'It is 24 fps, per Stephen on Jan 1.', true],
+    ['does not count a question without a question mark', '[Fri, Jan 1, 6:41 PM] Stephen: what frame rate for tiger, 23.976 or 29.97', 'It is 23.976 fps.', false],
+    ['does not count options above a question', '[Fri, Jan 1, 6:41 PM] Stephen: Client options:\n    | 23.976 or 29.97\n    | which one?', 'It is 23.976 fps.', false],
+    ['does not count a duration as a frame rate', '[Fri, Jan 1, 6:41 PM] Stephen: client wants the 30 second spot by the 24th', 'It is 30 fps.', false],
+    ['does not count an attached filename', '[Fri, Jan 1, 6:41 PM] Stephen: new cut [files: Tiger-1920x1080.mov]', 'Deliver 1920x1080 MOV.', false],
+    ['does not count an app post', '[Fri, Jan 1, 6:41 PM] App "Frame.io": New upload tiger_1080p.mp4', 'Deliver a 1080p MP4.', false],
+    ['rejects extra specs nobody stated', '[Fri, Jan 1, 6:41 PM] Stephen: tiger spot is 24fps', 'It is 24 fps, 9:16 and 16:9, mixed to -24 LKFS.', false],
+    ['rejects what was ruled out', '[Fri, Jan 1, 6:41 PM] Stephen: not ProRes for this one', 'Deliver ProRes.', false],
+    ['rejects a frame rate that was replaced', '[Fri, Jan 1, 6:41 PM] Stephen: tiger is 24fps\n[Fri, Jan 1, 6:50 PM] Stephen: tiger is now 30fps', 'It is 24 fps.', false],
+    ['does not guess a yes or no', '[Fri, Jan 1, 6:41 PM] Stephen: client wants the x frame gone', 'The X frame is required.', false],
   ])('delivery spec from the conversation: %s', async (_name, conversation, answer, accepted) => {
     createMock.mockResolvedValueOnce({ stop_reason: 'end_turn', content: [{ type: 'text', text: answer }] })
     const result = await runOrchestrator({ ...deliveryRequest, message: 'what frame rate is the tiger spot?', conversation })
