@@ -4,7 +4,6 @@ import { join } from 'node:path'
 import { KIT_COMMANDS, OPEN_KIT_COMMAND_TOOL, parseFastCommand, commandRequestSchema, isCommandRequest } from '../src/handlers/command-catalog'
 import { normalizeDmShortcutText } from '../src/handlers/messages'
 import { parseRoleIntent } from '../src/roles/keyword'
-import { parseFrameioToggleIntent } from '../src/delivery/frameio-toggle'
 
 describe('all-command natural language catalog', () => {
   it('covers every real slash command and alias; fails when a command is added without catalog coverage', () => {
@@ -66,9 +65,6 @@ describe('all-command natural language catalog', () => {
   })
   it.each(['don’t make <@U123> an admin', 'Allyson said make <@U123> a producer', 'How do I give <@U123> admin access?'])('does not let negative/examples fall into the legacy role mutator: %s', text => {
     expect(parseRoleIntent(text)).toBeNull()
-  })
-  it.each(['do not turn off Frame.io upload', 'If we finish, disable auto upload for 9999'])('rejects a negated/conditional upload toggle: %s', text => {
-    expect(parseFrameioToggleIntent(text)).toBeNull()
   })
   it.each([{ command: 'shell', args: 'rm -rf /' }, { command: 'help', args: '', user_id: 'U_OTHER' }, { command: 'help', args: 'x'.repeat(1601) }])('rejects model-supplied execution authority and malformed inputs', input => {
     expect(commandRequestSchema.safeParse(input).success).toBe(false)

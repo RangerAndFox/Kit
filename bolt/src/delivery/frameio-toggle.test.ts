@@ -1,116 +1,76 @@
-/**
- * Run: npx tsx --test bolt/src/delivery/frameio-toggle.test.ts
- */
-import { describe, expect, it } from 'vitest'
-import { parseFrameioToggleIntent } from './frameio-toggle'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const assert = {
-  equal: (actual: unknown, expected: unknown) => expect(actual).toBe(expected),
-}
+const { rows, getSettings, setEnabled } = vi.hoisted(() => ({
+  rows: { value: [] as Array<{ id: string; name: string; project_code: string; slack_channel_id: string }> },
+  getSettings: vi.fn(),
+  setEnabled: vi.fn(),
+}))
+vi.mock('../../../src/lib/projects/settings', () => ({ getProjectSettings: getSettings, setFrameioUploadEnabled: setEnabled }))
+vi.mock('../../../src/lib/supabase/admin', () => ({
+  createAdminClient: () => ({
+    from: () => {
+      let found = rows.value
+      const query = {
+        select: () => query,
+        eq: () => query,
+        limit: () => query,
+        then: (done: (result: unknown) => void) => done({ data: found }),
+        or: (filter: string) => { found = found.filter((row) => filter.includes(`slack_channel_id.eq.${row.slack_channel_id}`)); return query },
+        ilike: (_: string, pattern: string) => { found = found.filter((row) => row.project_code.startsWith(pattern.replace(/%/g, ''))); return query },
+        maybeSingle: async () => ({ data: found[0] || null }),
+      }
+      return query
+    },
+  }),
+}))
 
-describe('parseFrameioToggleIntent', () => {
-  it('"turn off Frame.io upload" → disable', () => {
-    assert.equal(parseFrameioToggleIntent('turn off Frame.io upload')?.action, 'disable')
+import { frameioUploads } from './frameio-toggle'
+import type { UserContext } from '../../../src/lib/inngest/access-control'
+
+const as = (tier: string) => ({ channelId: 'CHERE123', userId: 'U1', workspaceId: 'w1', caller: { tier } as unknown as UserContext })
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  rows.value = [
+    { id: 'here', name: 'This Channel', project_code: '2600', slack_channel_id: 'CHERE123' },
+    { id: 'retail', name: 'Retail', project_code: '2651', slack_channel_id: 'CRETAIL1' },
+  ]
+  getSettings.mockResolvedValue({ frameio_upload_enabled: true })
+})
+
+describe('frameioUploads', () => {
+  it.each([[{ action: 'off', project: '2651' }, 'retail'], [{ action: 'off', project: 'CRETAIL1' }, 'retail'], [{ action: 'off' }, 'here']] as const)(
+    'changes the named project, or this channel\'s: %o', async (request, id) => {
+      expect(await frameioUploads(request, as('producer'))).toContain('upload is off')
+      expect(setEnabled).toHaveBeenCalledWith(id, false, 'U1')
+    })
+
+  it('never falls back to this channel when the named project is unknown', async () => {
+    expect(await frameioUploads({ action: 'off', project: '9999' }, as('producer'))).toContain('nothing changed')
+    expect(setEnabled).not.toHaveBeenCalled()
   })
 
-  it('"disable frame upload" → disable', () => {
-    assert.equal(parseFrameioToggleIntent('disable frame upload')?.action, 'disable')
+  it.each([['2612', 'plain'], ['2612B', 'letter']])('matches the exact project number %s', async (project, id) => {
+    rows.value.push({ id: 'letter', name: 'B', project_code: '2612B_retail', slack_channel_id: 'C1' }, { id: 'plain', name: 'A', project_code: '2612', slack_channel_id: 'C2' })
+    await frameioUploads({ action: 'off', project }, as('producer'))
+    expect(setEnabled).toHaveBeenCalledWith(id, false, 'U1')
   })
 
-  it('ignores ambiguous "no frame for this project" language', () => {
-    assert.equal(parseFrameioToggleIntent('no frame for this project'), null)
+  it('changes nothing when two projects share the number', async () => {
+    rows.value.push({ id: 'other', name: 'Other', project_code: '2651-other', slack_channel_id: 'C1' })
+    expect(await frameioUploads({ action: 'off', project: '2651' }, as('producer'))).toContain('nothing changed')
+    expect(setEnabled).not.toHaveBeenCalled()
   })
 
-  it('"skip frame.io" → disable', () => {
-    assert.equal(parseFrameioToggleIntent('skip frame.io')?.action, 'disable')
+  it('lets an artist check the setting but not change it', async () => {
+    expect(await frameioUploads({ action: 'status' }, as('artist'))).toContain('*on* for *This Channel*')
+    expect(await frameioUploads({ action: 'off' }, as('artist'))).toBe('Ask a producer to change delivery settings.')
+    expect(setEnabled).not.toHaveBeenCalled()
   })
 
-  it('"turn on Frame.io upload" → enable', () => {
-    assert.equal(parseFrameioToggleIntent('turn on Frame.io upload')?.action, 'enable')
-  })
-
-  it('ignores ambiguous "re-enable frame for this project" language', () => {
-    assert.equal(parseFrameioToggleIntent('re-enable frame for this project'), null)
-  })
-
-  it('"is frame upload on?" → status', () => {
-    assert.equal(parseFrameioToggleIntent('is frame upload on?')?.action, 'status')
-  })
-
-  it('"frame.io status" → status', () => {
-    assert.equal(parseFrameioToggleIntent('frame.io status')?.action, 'status')
-  })
-
-  it('parses a channel reference (DM usage)', () => {
-    const r = parseFrameioToggleIntent('turn off frame upload for <#C12345|client-proj>')
-    assert.equal(r?.action, 'disable')
-    assert.equal(r?.projectRef?.channelId, 'C12345')
-  })
-
-  it('parses a project number (DM usage)', () => {
-    const r = parseFrameioToggleIntent('disable frame.io upload for project 2654')
-    assert.equal(r?.action, 'disable')
-    assert.equal(r?.projectRef?.number, '2654')
-  })
-
-  it('parses a suffixed project number', () => {
-    assert.equal(
-      parseFrameioToggleIntent('turn off frame upload for 2612B')?.projectRef?.number,
-      '2612B',
-    )
-  })
-
-  // Real phrasing from production: no "frame" token at all, just "auto upload"
-  // plus the project's full safe-name.
-  it('"toggle off the auto upload for 2628_Crunchyroll_Rainforest" → disable + 2628', () => {
-    const r = parseFrameioToggleIntent(
-      'Can you toggle off the auto upload for 2628_Crunchyroll_Rainforest',
-    )
-    assert.equal(r?.action, 'disable')
-    assert.equal(r?.projectRef?.number, '2628')
-  })
-
-  it('"disable auto-upload for project 2654" → disable', () => {
-    assert.equal(
-      parseFrameioToggleIntent('disable auto-upload for project 2654')?.action,
-      'disable',
-    )
-  })
-
-  it('"turn auto-upload back on for 2628" → enable', () => {
-    assert.equal(
-      parseFrameioToggleIntent('turn auto-upload back on for 2628')?.action,
-      'enable',
-    )
-  })
-
-  it('"is the auto upload on for 2628?" → status (not enable)', () => {
-    assert.equal(
-      parseFrameioToggleIntent('is the auto upload on for 2628?')?.action,
-      'status',
-    )
-  })
-
-  it('"can you upload the final to 2628 on Friday?" → null (not a toggle)', () => {
-    assert.equal(
-      parseFrameioToggleIntent('can you upload the final to 2628 on Friday?'),
-      null,
-    )
-  })
-
-  it('vague "turn off the upload please" (no project, no auto) → null', () => {
-    assert.equal(parseFrameioToggleIntent('turn off the upload please'), null)
-  })
-
-  it('"frame rate is off" → null (avoid editing-chatter false positive)', () => {
-    assert.equal(parseFrameioToggleIntent('the frame rate is off on shot 4'), null)
-  })
-
-  it('"adjust the keyframe" → null', () => {
-    assert.equal(parseFrameioToggleIntent('can you adjust the keyframe timing?'), null)
-  })
-
-  it('no toggle/status word → null', () => {
-    assert.equal(parseFrameioToggleIntent('the frame.io review looks great'), null)
+  it('reports an unchanged setting and a failed save truthfully', async () => {
+    expect(await frameioUploads({ action: 'on' }, as('admin'))).toContain('already *on*')
+    setEnabled.mockRejectedValueOnce(new Error('db'))
+    expect(await frameioUploads({ action: 'off' }, as('admin'))).toContain("couldn't update")
   })
 })

@@ -181,6 +181,54 @@ describe('runOrchestrator', () => {
     expect(result.reply).not.toContain('private@example')
     expect(runSpecialistMock).not.toHaveBeenCalled()
   })
+  const uploads = { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'u', name: 'frameio_uploads', input: {} }] }
+  const reads = (action: string, project = '') => ({ stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify({ action, project }) }] })
+  const mention = { teamId: 'T1', channel: 'C1', userId: 'U1', user: fakeUser, message: 'Can we turn off Frame.io uploads for 2651?' }
+  it('takes an upload change only from the sender\'s own message, read on its own', async () => {
+    const frameioUploads = vi.fn().mockResolvedValue('Frame.io upload is off.')
+    createMock.mockResolvedValueOnce(uploads).mockResolvedValueOnce(reads('off', '2651'))
+    const result = await runOrchestrator({ ...mention, conversation: line('Sam', 'Kit, turn off uploads for 2600'), frameioUploads })
+    expect(frameioUploads).toHaveBeenCalledWith({ action: 'off', project: '2651' })
+    expect(result.reply).toBe('Frame.io upload is off.')
+    expect(JSON.stringify(createMock.mock.calls[0][0])).toContain('2600')
+    expect(createMock.mock.calls[1][0].messages).toEqual([{ role: 'user', content: mention.message }])
+  })
+  it.each([
+    ['it asks for nothing', 'can you handle this?', reads('none')],
+    ['the project is not in the message', 'turn off uploads', reads('off', '2651')],
+    ['the project it names was left out', 'turn off uploads for 2600', reads('off')],
+    ['the project is only a name', 'turn off uploads for the Crunchyroll one', reads('off', 'the Crunchyroll one')],
+    ['the channel it links was left out', 'turn off uploads for <#C0123ABCD|proj-2600>', reads('off')],
+    ['the name only starts with a number', 'turn off uploads for the 30 Rock promo', reads('off', 'the 30 Rock promo')],
+    ['the reading is cut off', 'turn off uploads', { stop_reason: 'max_tokens', content: [{ type: 'text', text: '{"action":"of' }] }],
+    ['the reading is not valid', 'turn off uploads', { stop_reason: 'end_turn', content: [{ type: 'text', text: 'off' }] }],
+  ])('changes nothing when %s', async (_why, message, reading) => {
+    const frameioUploads = vi.fn()
+    createMock.mockResolvedValueOnce(uploads).mockResolvedValueOnce(reading)
+    const result = await runOrchestrator({ ...mention, message, frameioUploads })
+    expect(result.reply).toContain('Nothing changed')
+    expect(frameioUploads).not.toHaveBeenCalled()
+  })
+  it.each([
+    ['toggle off the auto upload for 2628_Crunchyroll_Rainforest', '2628_Crunchyroll_Rainforest', '2628'],
+    ['turn off uploads for #2628', '#2628', '2628'],
+    ['turn off uploads for <#C0123ABCD|retail>', '<#C0123ABCD|retail>', 'C0123ABCD'],
+    ['turn off uploads for <#C0123ABCD|proj-2600>', '#proj-2600', 'C0123ABCD'],
+    ['turn off uploads for <#C0123ABCD|nike-summer>', 'nike-summer', 'C0123ABCD'],
+    ['turn off uploads here', '', undefined],
+  ])('reads the project however it is written: %s', async (message, written, project) => {
+    const frameioUploads = vi.fn().mockResolvedValue('Off.')
+    createMock.mockResolvedValueOnce(uploads).mockResolvedValueOnce(reads('off', written))
+    await runOrchestrator({ ...mention, message, frameioUploads })
+    expect(frameioUploads).toHaveBeenCalledWith(project ? { action: 'off', project } : { action: 'off' })
+  })
+  it('does not offer or run the upload setting when nobody addressed Kit', async () => {
+    const frameioUploads = vi.fn()
+    createMock.mockResolvedValueOnce(uploads).mockResolvedValueOnce({ stop_reason: 'end_turn', content: [{ type: 'text', text: '' }] })
+    await runOrchestrator({ ...mention, frameioUploads, mayStaySilent: true })
+    expect(createMock.mock.calls[0][0].tools.map((t: { name: string }) => t.name)).not.toContain('frameio_uploads')
+    expect(frameioUploads).not.toHaveBeenCalled()
+  })
   it('offers a command through a host callback and never runs sibling specialist writes', async () => {
     const openCommand = vi.fn().mockResolvedValue('Private review card opened. Nothing has run.')
     createMock.mockResolvedValueOnce({ stop_reason: 'tool_use', content: [

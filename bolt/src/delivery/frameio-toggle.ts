@@ -1,22 +1,19 @@
 /**
- * Per-project Frame.io upload toggle, driven conversationally.
+ * Per-project Frame.io upload setting, driven conversationally.
  *
- * Lets anyone @mention or DM Kit to turn the automatic Dropbox->Frame.io
- * delivery mirror off (or on) for a single project — some projects don't use
- * Frame.io for review, and this avoids touching global config.
+ * Lets a producer turn the automatic Dropbox->Frame.io delivery mirror off (or
+ * on) for a single project — some projects don't use Frame.io for review, and
+ * this avoids touching global config. Checking the setting is open to all.
  *
- *   "@Kit turn off Frame.io upload"          (in a project channel)
- *   "@Kit disable frame upload for #proj"    (DM, channel reference)
- *   "@Kit turn on frame upload for project 2654"
- *   "@Kit is frame upload on?"               (status — read-only)
- *
- * Changing the setting is producer/admin only; checking status is open to all.
- *
- * This runs AFTER the Frame.io *link* fast path in the message handler, so
- * review-link messages are never captured here.
+ * Kit's model decides whether someone is asking about this setting. Keyword
+ * matching used to, and it answered "what's the latest version in Frame.io?"
+ * with the upload setting. Code here still decides who may change it and what
+ * Kit says happened.
  */
 
-import type { App } from '@slack/bolt'
+import { z } from 'zod'
+import { anthropic, ORCHESTRATOR_MODEL } from '../llm/client'
+import { projectCodeMatches } from '../../../src/lib/project-control/project-identity'
 import { createAdminClient } from '../../../src/lib/supabase/admin'
 import {
   getProjectSettings,
@@ -24,109 +21,95 @@ import {
 } from '../../../src/lib/projects/settings'
 import type { UserContext } from '../../../src/lib/inngest/access-control'
 
-export type FrameioToggleAction = 'enable' | 'disable' | 'status'
-
-export interface FrameioToggleIntent {
-  action: FrameioToggleAction
-  /** Explicit project reference parsed from the text (for DM usage). */
-  projectRef: { channelId?: string; number?: string } | null
+export const FRAMEIO_UPLOADS_TOOL = {
+  name: 'frameio_uploads',
+  description:
+    'Check or change whether a project\'s new deliveries upload from Dropbox to Frame.io automatically ("auto upload", "frame upload", "mirror"). ' +
+    'Use only when the latest message itself asks to check that setting, or to turn it on or off. The details are read from that message, so there is nothing to pass. ' +
+    'Not for questions about versions, comments, links, reviews or a particular file in Frame.io: those go to ask_frameio.',
+  input_schema: { type: 'object' as const, properties: {} },
 }
 
-// What anchors a message as a delivery-upload toggle: an explicit
-// "frameio"/"frame.io" token, the bare word "frame" WITH upload/mirror/sync
-// context, OR an "auto upload" reference. Real users routinely say
-// "auto upload for <project>" without ever naming Frame.io, so we can't
-// require the word "frame" — but a bare "frame" alone must not anchor a
-// mutation ("remove the black frame at the top" used to disable the mirror).
-const FRAMEIO_RE = /\bframe\s?\.?\s?io\b/i
-const FRAME_WORD_RE = /\bframe\b/i
-const UPLOAD_CONTEXT_RE = /\b(upload|import|mirror|sync|auto)\w*\b/i
-const AUTO_UPLOAD_RE = /\bauto[\s-]?upload(?:s|ing)?\b/i
-const UPLOAD_RE = /\bupload(?:s|ing)?\b/i
+export interface FrameioUploadsRequest {
+  action: 'status' | 'on' | 'off'
+  /** A project number or Slack channel id. Omitted means the channel's own project. */
+  project?: string
+}
 
-// Editing / video chatter that merely says "frame" — never a toggle command.
-const FRAME_NOISE_RE = /\b(frame\s?rate|framerate|key\s?frame|keyframe|per\s?frame|frames?\s+per|frame\s?\.?io\s+link)\b/i
+export const ASK_FOR_UPLOAD_REQUEST =
+  'Nothing changed. To check or change automatic uploads, tell me in one message, like "turn off Frame.io uploads for project 2651".'
 
-// Imperative toggle verbs, checked before bare on/off so a polite question
-// ("can you turn off the upload?") reads as a command, not a status query.
-const IMP_OFF_RE = /\b(turn(?:ing)?\s+off|toggle\s+off|switch\s+off|shut\s+off|disabl\w*|deactivat\w*|stop|skip|remove|no\s+(?:frame|auto))\b/i
-const IMP_ON_RE = /\b(turn(?:ing)?\s+on|toggle\s+on|switch\s+on|enabl\w*|re-?enabl\w*|reactivat\w*|activat\w*|resume|start|add)\b/i
-const STATUS_RE = /\b(status|active|currently)\b/i
-const BARE_OFF_RE = /\boff\b/i
-const BARE_ON_RE = /\bon\b/i
+const READ_REQUEST_PROMPT = `You read one Slack message sent to Kit, a studio assistant, and report what it asks about one setting: whether a project's new deliveries upload from Dropbox to Frame.io automatically (also called auto upload, frame upload, mirroring or syncing).
+action: "off" if the sender asks Kit to turn that off now. "on" if they ask Kit to turn it on now. "status" if they ask whether it is on. "none" for anything else, including a report, a complaint, a condition, a negation, something quoted from someone else, one particular file or upload, or anything unclear.
+project: the project they name, copied exactly as written: its number, name or linked channel. Empty if they name none or say "this project".`
 
-const CHANNEL_MENTION_RE = /<#(C[A-Z0-9]+)(?:\|[^>]+)?>/i
+const readSchema = z.object({ action: z.enum(['status', 'on', 'off', 'none']), project: z.string() })
 
 /**
- * Parse the toggle intent out of a free-text message. Returns null when the
- * message isn't clearly a Frame.io / auto-upload toggle/status command.
+ * What the sender's own message asks for, or null if it isn't clearly a request.
+ *
+ * Kit's main conversation also holds what other people wrote, and their words
+ * must never change a project through the sender's permission. So this is a
+ * separate reading that sees the sender's message and nothing else.
  */
-export function parseFrameioToggleIntent(text: string): FrameioToggleIntent | null {
-  if (!text) return null
-  if (/\b(?:don['’]t|do not|shouldn['’]t|should not|never)\b/i.test(text) || /^\s*(?:[>"`]|if\b|when\b|someone\b|\w+ said\b)/i.test(text)) return null
+export async function readUploadsRequest(message: string): Promise<FrameioUploadsRequest | null> {
+  const response = await anthropic.messages.create({
+    model: ORCHESTRATOR_MODEL,
+    max_tokens: 2048,
+    output_config: {
+      effort: 'low',
+      format: {
+        type: 'json_schema',
+        schema: {
+          type: 'object',
+          properties: {
+            action: { type: 'string', enum: ['status', 'on', 'off', 'none'] },
+            project: { type: 'string' },
+          },
+          required: ['action', 'project'],
+          additionalProperties: false,
+        },
+      },
+    },
+    system: READ_REQUEST_PROMPT,
+    messages: [{ role: 'user', content: message }],
+  })
+  if (response.stop_reason !== 'end_turn') return null
+  const text = response.content.find((block) => block.type === 'text')
+  let json: unknown
+  try { json = JSON.parse(text?.type === 'text' ? text.text : '') } catch { return null }
+  const read = readSchema.safeParse(json)
+  if (!read.success || read.data.action === 'none') return null
 
-  const chan = text.match(CHANNEL_MENTION_RE)
-  const number = parseProjectNumber(text)
-  const hasProjectRef = !!(chan || number)
-
-  // "frame.io" anchors on its own; the bare word "frame" only anchors with
-  // upload/import/mirror/sync context nearby.
-  const hasFrame =
-    FRAMEIO_RE.test(text) || (FRAME_WORD_RE.test(text) && UPLOAD_CONTEXT_RE.test(text))
-  const hasAutoUpload = AUTO_UPLOAD_RE.test(text)
-  const hasUpload = UPLOAD_RE.test(text)
-
-  const isImpOff = IMP_OFF_RE.test(text)
-  const isImpOn = IMP_ON_RE.test(text)
-  const hasStatusWord = STATUS_RE.test(text)
-  const hasToggleVerb = isImpOff || isImpOn || hasStatusWord
-
-  // Anchor: "frame"/"frameio" or "auto upload" anchor on their own. A plain
-  // "upload" needs BOTH a toggle verb and an explicit project reference to
-  // count — that keeps "can you upload the final to 2628?" from matching.
-  const anchored =
-    hasFrame || hasAutoUpload || (hasUpload && hasToggleVerb && hasProjectRef)
-  if (!anchored) return null
-
-  // "frame rate", "keyframe", etc. — framing the image, not Frame.io. Only
-  // bails when "frame" was the sole anchor (not when "auto upload" is present).
-  if (hasFrame && !hasAutoUpload && FRAME_NOISE_RE.test(text)) return null
-
-  const trimmed = text.trim()
-  const isQuestion =
-    /\?\s*$/.test(trimmed) ||
-    /^(is|are|does|do|what|what's|whats|check|show)\b/i.test(trimmed)
-
-  let action: FrameioToggleAction | null = null
-  if (isImpOff) action = 'disable'
-  else if (isImpOn) action = 'enable'
-  else if (hasStatusWord || isQuestion) action = 'status'
-  else if (BARE_OFF_RE.test(text)) action = 'disable'
-  else if (BARE_ON_RE.test(text)) action = 'enable'
-  if (!action) return null
-
-  const projectRef = hasProjectRef ? { channelId: chan?.[1], number } : null
-  return { action, projectRef }
+  const project = read.data.project.trim()
+  // Any project they wrote is binding. It is never dropped in favour of this
+  // channel's, and a name Kit can't turn into a number is a reason to ask.
+  const written = projectRefs(message)
+  if (!project) return written.length ? null : { action: read.data.action }
+  const bare = (text = '') => text.replace(/^<?#|>$/g, '').split('|')[0].toLowerCase()
+  const channel = [...message.matchAll(CHANNEL_LINK_RE)].find(([, id, label]) => [id, label].some((name) => name && bare(name) === bare(project)))
+  const named = channel?.[1] ?? projectRefs(project)[0]
+  return named && written.includes(named) ? { action: read.data.action, project: named } : null
 }
 
-/** Pull a studio project number out of the text ("project 2654", "#2654"). */
-function parseProjectNumber(text: string): string | undefined {
-  const explicit = text.match(/\bproject\s+#?(\d{2,6}[A-Za-z]?)\b/i)
-  if (explicit) return explicit[1]
-  // A bare 4-digit (optionally suffixed) code, e.g. "2654" or "2612B".
-  const bare = text.match(/(?:^|[^\d])(\d{4}[A-Za-z]?)(?=$|[^\d])/)
-  if (bare) return bare[1]
-  return undefined
+const CHANNEL_LINK_RE = /<#(C[A-Z0-9]+)(?:\|([^>]*))?>/g
+
+/** Channel ids and studio project numbers ("2651", "2612B") in the text. */
+function projectRefs(text: string): string[] {
+  const channels = [...text.matchAll(CHANNEL_LINK_RE)].map((match) => match[1])
+  const numbers = [...text.replace(/<[^>]*>/g, ' ').matchAll(/(?<![A-Za-z0-9])\d{4,5}[A-Za-z]?(?![A-Za-z0-9])/g)].map((match) => match[0].toUpperCase())
+  return [...channels, ...numbers]
 }
 
 /**
- * Resolve the target project: an explicit reference (DM) wins, otherwise the
- * channel the message was sent in.
+ * Resolve the target project: the one they named, otherwise the channel the
+ * message was sent in. A named project that isn't found never falls back to the
+ * channel's, which would change a project nobody mentioned.
  */
 async function resolveToggleProject(
   workspaceId: string | null,
   channelId: string,
-  ref: FrameioToggleIntent['projectRef'],
+  ref: { channelId?: string; number?: string } | null,
 ): Promise<{ id: string; name: string } | null> {
   const sb = createAdminClient()
 
@@ -142,99 +125,59 @@ async function resolveToggleProject(
     return data || null
   }
 
+  // Anything but one project with exactly this number changes nothing.
   const byNumber = async (num: string) => {
-    const tryPattern = async (pattern: string) => {
-      let q = sb.from('projects').select('id, name')
-      if (workspaceId) q = q.eq('workspace_id', workspaceId)
-      const { data } = await q.ilike('project_code', pattern).limit(1).maybeSingle()
-      return data || null
-    }
-    return (await tryPattern(`${num}%`)) || (await tryPattern(`%${num}%`))
+    let q = sb.from('projects').select('id, name, project_code')
+    if (workspaceId) q = q.eq('workspace_id', workspaceId)
+    const { data } = await q.ilike('project_code', `${num}%`).limit(50)
+    const matches = (data || []).filter((row) => projectCodeMatches(row.project_code, num))
+    return matches.length === 1 ? matches[0] : null
   }
 
-  if (ref?.channelId) {
-    const p = await byChannel(ref.channelId)
-    if (p) return p
-  }
-  if (ref?.number) {
-    const p = await byNumber(ref.number)
-    if (p) return p
-  }
+  if (ref?.channelId) return byChannel(ref.channelId)
+  if (ref?.number) return byNumber(ref.number)
   return byChannel(channelId)
 }
 
-/**
- * Handle a Frame.io-upload toggle/status message. Returns true if it owned the
- * message (so the caller stops routing), false to fall through to the
- * orchestrator.
- */
-export async function handleFrameioToggleMessage(opts: {
-  app: App
-  channelId: string
-  userId: string
-  text: string
-  threadTs?: string
-  workspaceId: string | null
-  caller: UserContext | null
-}): Promise<boolean> {
-  const intent = parseFrameioToggleIntent(opts.text)
-  if (!intent) return false
-
-  const post = (text: string) =>
-    opts.app.client.chat.postMessage({
-      channel: opts.channelId,
-      ...(opts.threadTs ? { thread_ts: opts.threadTs } : {}),
-      text,
-    })
-
-  const project = await resolveToggleProject(opts.workspaceId, opts.channelId, intent.projectRef)
+/** Check or change the setting, and return what Kit should say about it. */
+export async function frameioUploads(
+  request: FrameioUploadsRequest,
+  opts: { channelId: string; userId: string; workspaceId: string | null; caller: UserContext | null },
+): Promise<string> {
+  const named = request.project
+  const ref = named ? (/^\d/.test(named) ? { number: named } : { channelId: named }) : null
+  const project = await resolveToggleProject(opts.workspaceId, opts.channelId, ref)
   if (!project) {
-    await post(
-      "I don't see a project linked to this channel. Try running this in a project channel, or include the project number (e.g. \"turn off frame upload for project 2654\").",
-    )
-    return true
+    return named
+      ? "I couldn't match that to one project, so nothing changed. Ask me again with its project number, like \"turn off Frame.io uploads for project 2651\"."
+      : "I don't see a project linked to this channel. Ask me again with the project number, like \"is Frame.io upload on for project 2651?\""
   }
 
   const settings = await getProjectSettings(project.id)
 
   // Status is read-only — anyone can check it.
-  if (intent.action === 'status') {
-    await post(
-      settings.frameio_upload_enabled
-        ? `Frame.io upload is *on* for *${project.name}* — new deliveries upload to Frame.io automatically.`
-        : `Frame.io upload is *off* for *${project.name}* — delivery files stay in Dropbox only.`,
-    )
-    return true
+  if (request.action === 'status') {
+    return settings.frameio_upload_enabled
+      ? `Frame.io upload is *on* for *${project.name}* — new deliveries upload to Frame.io automatically.`
+      : `Frame.io upload is *off* for *${project.name}* — delivery files stay in Dropbox only.`
   }
 
   // Changing the setting is producer/admin only.
   const tier = opts.caller?.tier ?? 'artist'
-  if (tier !== 'admin' && tier !== 'producer') {
-    await post('Ask a producer to change delivery settings.')
-    return true
-  }
+  if (tier !== 'admin' && tier !== 'producer') return 'Ask a producer to change delivery settings.'
 
-  const desired = intent.action === 'enable'
+  const desired = request.action === 'on'
   if (settings.frameio_upload_enabled === desired) {
-    await post(
-      desired
-        ? `Frame.io upload is already *enabled* for *${project.name}*.`
-        : `Frame.io upload is already *disabled* for *${project.name}*.`,
-    )
-    return true
+    return `Frame.io upload is already *${desired ? 'on' : 'off'}* for *${project.name}*.`
   }
 
   try {
     await setFrameioUploadEnabled(project.id, desired, opts.userId)
-  } catch (err: any) {
-    await post(`Couldn't update that setting: ${err?.message || 'unknown error'}`)
-    return true
+  } catch (err) {
+    console.error('[frameio-uploads] update failed:', err)
+    return `I couldn't update that setting for *${project.name}*. Please try again in a minute.`
   }
-
-  await post(
-    desired
-      ? `:white_check_mark: Frame.io upload re-enabled for *${project.name}*. New deliveries will upload to Frame.io automatically.`
-      : `:white_check_mark: Frame.io upload disabled for *${project.name}*. Delivery files will stay in Dropbox only.`,
-  )
-  return true
+  return desired
+    ? `:white_check_mark: Frame.io upload is back on for *${project.name}*. New deliveries will upload to Frame.io automatically.`
+    : `:white_check_mark: Frame.io upload is off for *${project.name}*. Delivery files will stay in Dropbox only.`
 }
