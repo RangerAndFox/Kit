@@ -69,27 +69,41 @@ describe('runOrchestrator', () => {
     expect(hasPendingDeliverySpec('T1', 'C1', 'U1')).toBe(true)
     expect(hasPendingDeliverySpec('T1', 'C1', 'other-user')).toBe(false)
   })
-  const said = '[Fri, Jan 1, 6:41 PM] Stephen: the tiger spot delivers at 23.976 and we lock Wednesday.'
+  const line = (who: string, text: string) => `[Fri, Jan 1, 6:41 PM] ${who}: ${text}`
+  const quoting = (quote: string) => ({ stop_reason: 'tool_use', content: [
+    { type: 'tool_use', id: 'q', name: 'answer_from_conversation', input: { answer: 'The tiger spot is 23.976 fps.', quote } },
+  ] })
+  const ask = (conversation?: string) => runOrchestrator({ ...deliveryRequest, message: 'what frame rate is the tiger spot?', conversation })
+
+  it('answers a delivery question from what a person said, and shows their whole message', async () => {
+    createMock.mockResolvedValueOnce(quoting('delivers at 23.976'))
+    const result = await ask(line('Stephen', "the tiger spot\n    | delivers at 23.976, don't forget the slate [files: ref.mov]"))
+    expect(result).toEqual({ reply: "The tiger spot is 23.976 fps.\n> Stephen: the tiger spot delivers at 23.976, don't forget the slate", awaitingClarification: false })
+    expect(hasPendingDeliverySpec('T1', 'C1', 'U1')).toBe(false)
+  })
+  it('does not notify the channel again when it repeats a message', async () => {
+    createMock.mockResolvedValueOnce(quoting('deliver at 23.976'))
+    expect((await ask(line('Stephen', '<!channel> deliver at 23.976'))).reply).toMatch(/> Stephen: channel deliver at 23\.976$/)
+  })
   it.each([
-    ['answers from what a teammate just said', said, 'The tiger spot is 23.976 fps, per Stephen. I have not confirmed it with the client.', true],
-    ['rejects a different value', said, 'The tiger spot is 29.97 fps.', false],
-    ['does not count a question as evidence', '[Fri, Jan 1, 6:41 PM] Stephen: is it 23.976?', 'It is 23.976.', false],
-    ['does not count its own earlier post', '[Fri, Jan 1, 6:41 PM] Kit (you): it is 23.976.', 'It is 23.976.', false],
-    ['does not mistake a time for a frame rate', '[Fri, Jan 1, 6:24 PM] Stephen: call at 24:30.', 'It is 24 fps.', false],
-    ['accepts a rate named as the frame rate', '[Fri, Jan 1, 6:41 PM] Stephen: frame rate is 24.', 'It is 24 fps, per Stephen on Jan 1.', true],
-    ['does not count a question without a question mark', '[Fri, Jan 1, 6:41 PM] Stephen: what frame rate for tiger, 23.976 or 29.97', 'It is 23.976 fps.', false],
-    ['does not count options above a question', '[Fri, Jan 1, 6:41 PM] Stephen: Client options:\n    | 23.976 or 29.97\n    | which one?', 'It is 23.976 fps.', false],
-    ['does not count a duration as a frame rate', '[Fri, Jan 1, 6:41 PM] Stephen: client wants the 30 second spot by the 24th', 'It is 30 fps.', false],
-    ['does not count an attached filename', '[Fri, Jan 1, 6:41 PM] Stephen: new cut [files: Tiger-1920x1080.mov]', 'Deliver 1920x1080 MOV.', false],
-    ['does not count an app post', '[Fri, Jan 1, 6:41 PM] App "Frame.io": New upload tiger_1080p.mp4', 'Deliver a 1080p MP4.', false],
-    ['rejects extra specs nobody stated', '[Fri, Jan 1, 6:41 PM] Stephen: tiger spot is 24fps', 'It is 24 fps, 9:16 and 16:9, mixed to -24 LKFS.', false],
-    ['rejects what was ruled out', '[Fri, Jan 1, 6:41 PM] Stephen: not ProRes for this one', 'Deliver ProRes.', false],
-    ['rejects a frame rate that was replaced', '[Fri, Jan 1, 6:41 PM] Stephen: tiger is 24fps\n[Fri, Jan 1, 6:50 PM] Stephen: tiger is now 30fps', 'It is 24 fps.', false],
-    ['does not guess a yes or no', '[Fri, Jan 1, 6:41 PM] Stephen: client wants the x frame gone', 'The X frame is required.', false],
-  ])('delivery spec from the conversation: %s', async (_name, conversation, answer, accepted) => {
-    createMock.mockResolvedValueOnce({ stop_reason: 'end_turn', content: [{ type: 'text', text: answer }] })
-    const result = await runOrchestrator({ ...deliveryRequest, message: 'what frame rate is the tiger spot?', conversation })
-    expect(result.reply === answer).toBe(accepted)
+    ['words nobody wrote', line('Stephen', 'we lock Wednesday'), 'delivers at 23.976'],
+    ['its own earlier post', line('Kit (you)', 'it is 23.976'), 'it is 23.976'],
+    ['an app post', line('App "Frame.io"', 'New upload tiger_23.976.mp4'), 'tiger_23.976.mp4'],
+    ['an attached filename', line('Stephen', 'new cut [files: tiger_23.976.mov]'), 'tiger_23.976.mov'],
+    ['an empty quote', line('Stephen', 'we lock Wednesday'), ' '],
+  ])('will not answer from %s, and searches instead', async (_name, conversation, quote) => {
+    createMock.mockResolvedValueOnce(quoting(quote))
+      .mockResolvedValueOnce({ stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 's', name: 'ask_slack', input: { query: 'tiger frame rate' } }] })
+      .mockResolvedValueOnce({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'The client asked for 25 fps in the kickoff notes.' }] })
+    runSpecialistMock.mockResolvedValue('25 fps')
+    expect((await ask(conversation)).reply).toBe('The client asked for 25 fps in the kickoff notes.')
+  })
+  it('still refuses an unsupported spec, and offers the quote tool only with a conversation', async () => {
+    createMock.mockResolvedValue({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'It is 23.976 fps.' }] })
+    expect((await ask(line('Stephen', 'tiger is 23.976'))).reply).toMatch(/couldn’t verify/)
+    await ask()
+    const offered = createMock.mock.calls.map(([call]) => call.tools.some((tool: { name: string }) => tool.name === 'answer_from_conversation'))
+    expect(offered).toEqual([true, false])
   })
 
   it('uses Opus 5.5 without changing the specialist model', () => {
