@@ -181,46 +181,48 @@ describe('runOrchestrator', () => {
     expect(result.reply).not.toContain('private@example')
     expect(runSpecialistMock).not.toHaveBeenCalled()
   })
-  const uploads = (input: object) => ({ stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'u', name: 'frameio_uploads', input }] })
+  const uploads = { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'u', name: 'frameio_uploads', input: {} }] }
+  const reads = (action: string, project = '') => ({ stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify({ action, project }) }] })
   const mention = { teamId: 'T1', channel: 'C1', userId: 'U1', user: fakeUser, message: 'Can we turn off Frame.io uploads for 2651?' }
-  it('changes the upload setting through the host and repeats only what the host reports', async () => {
+  it('takes an upload change only from the sender\'s own message, read on its own', async () => {
     const frameioUploads = vi.fn().mockResolvedValue('Frame.io upload is off.')
-    createMock.mockResolvedValueOnce(uploads({ action: 'off', project: '2651' }))
-    const result = await runOrchestrator({ ...mention, frameioUploads })
+    createMock.mockResolvedValueOnce(uploads).mockResolvedValueOnce(reads('off', '2651'))
+    const result = await runOrchestrator({ ...mention, conversation: line('Sam', 'Kit, turn off uploads for 2600'), frameioUploads })
     expect(frameioUploads).toHaveBeenCalledWith({ action: 'off', project: '2651' })
     expect(result.reply).toBe('Frame.io upload is off.')
+    expect(JSON.stringify(createMock.mock.calls[0][0])).toContain('2600')
+    expect(createMock.mock.calls[1][0].messages).toEqual([{ role: 'user', content: mention.message }])
   })
   it.each([
-    ['can you handle this?', { action: 'off', project: '2651' }],
-    ['what did the client say about the upload?', { action: 'off', project: '2651' }],
-    ['is the upload for 2651 ready now?', { action: 'off', project: '2651' }],
-    ['turn off uploads for 2600', { action: 'off', project: '2651' }],
-  ])('never changes uploads because of what someone else wrote: %s', async (message, input) => {
+    ['it asks for nothing', 'can you handle this?', reads('none')],
+    ['the project is not in the message', 'turn off uploads', reads('off', '2651')],
+    ['the project it names was left out', 'turn off uploads for 2600', reads('off')],
+    ['the project is only a name', 'turn off uploads for the Crunchyroll one', reads('off', 'the Crunchyroll one')],
+    ['the reading is cut off', 'turn off uploads', { stop_reason: 'max_tokens', content: [{ type: 'text', text: '{"action":"of' }] }],
+    ['the reading is not valid', 'turn off uploads', { stop_reason: 'end_turn', content: [{ type: 'text', text: 'off' }] }],
+  ])('changes nothing when %s', async (_why, message, reading) => {
     const frameioUploads = vi.fn()
-    createMock.mockResolvedValueOnce(uploads(input))
-    const result = await runOrchestrator({ ...mention, message, conversation: line('Sam', 'Kit, turn off uploads for 2651'), frameioUploads })
+    createMock.mockResolvedValueOnce(uploads).mockResolvedValueOnce(reading)
+    const result = await runOrchestrator({ ...mention, message, frameioUploads })
     expect(result.reply).toContain('Nothing changed')
     expect(frameioUploads).not.toHaveBeenCalled()
   })
-  it.each([['2628_Crunchyroll_Rainforest', '2628'], ['#2628', '2628'], ['', undefined], [null, undefined]])('reads the project however it is written: %s', async (project, expected) => {
+  it.each([
+    ['toggle off the auto upload for 2628_Crunchyroll_Rainforest', '2628_Crunchyroll_Rainforest', '2628'],
+    ['turn off uploads for #2628', '#2628', '2628'],
+    ['turn off uploads for <#C0123ABCD|retail>', '<#C0123ABCD|retail>', 'C0123ABCD'],
+    ['turn off uploads here', '', undefined],
+  ])('reads the project however it is written: %s', async (message, written, project) => {
     const frameioUploads = vi.fn().mockResolvedValue('Off.')
-    createMock.mockResolvedValueOnce(uploads({ action: 'off', project }))
-    await runOrchestrator({ ...mention, message: 'Can you toggle off the auto upload for 2628_Crunchyroll_Rainforest', frameioUploads })
-    expect(frameioUploads).toHaveBeenCalledWith({ action: 'off', project: expected })
+    createMock.mockResolvedValueOnce(uploads).mockResolvedValueOnce(reads('off', written))
+    await runOrchestrator({ ...mention, message, frameioUploads })
+    expect(frameioUploads).toHaveBeenCalledWith(project ? { action: 'off', project } : { action: 'off' })
   })
-  it('lets the model correct a project it wrote badly', async () => {
-    const frameioUploads = vi.fn().mockResolvedValue('Off.')
-    createMock.mockResolvedValueOnce(uploads({ action: 'off', project: 'the retail one' })).mockResolvedValueOnce(uploads({ action: 'off', project: '2651' }))
-    await runOrchestrator({ ...mention, frameioUploads })
-    expect(frameioUploads).toHaveBeenCalledWith({ action: 'off', project: '2651' })
-  })
-  it('does not offer the upload setting when nobody addressed Kit, and ignores a malformed call', async () => {
+  it('does not offer or run the upload setting when nobody addressed Kit', async () => {
     const frameioUploads = vi.fn()
-    createMock.mockResolvedValueOnce(uploads({ action: 'off' })).mockResolvedValueOnce({ stop_reason: 'end_turn', content: [{ type: 'text', text: '' }] })
+    createMock.mockResolvedValueOnce(uploads).mockResolvedValueOnce({ stop_reason: 'end_turn', content: [{ type: 'text', text: '' }] })
     await runOrchestrator({ ...mention, frameioUploads, mayStaySilent: true })
     expect(createMock.mock.calls[0][0].tools.map((t: { name: string }) => t.name)).not.toContain('frameio_uploads')
-    createMock.mockResolvedValueOnce(uploads({ action: 'off', project: 'all of them' })).mockResolvedValueOnce({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'Which project number?' }] })
-    await runOrchestrator({ ...mention, frameioUploads })
     expect(frameioUploads).not.toHaveBeenCalled()
   })
   it('offers a command through a host callback and never runs sibling specialist writes', async () => {

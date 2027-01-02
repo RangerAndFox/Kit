@@ -7,11 +7,12 @@
  *
  * Kit's model decides whether someone is asking about this setting. Keyword
  * matching used to, and it answered "what's the latest version in Frame.io?"
- * with the upload setting. Code here still decides who may change it, which
- * project it applies to, and what Kit says happened.
+ * with the upload setting. Code here still decides who may change it and what
+ * Kit says happened.
  */
 
 import { z } from 'zod'
+import { anthropic, ORCHESTRATOR_MODEL } from '../llm/client'
 import { createAdminClient } from '../../../src/lib/supabase/admin'
 import {
   getProjectSettings,
@@ -23,56 +24,69 @@ export const FRAMEIO_UPLOADS_TOOL = {
   name: 'frameio_uploads',
   description:
     'Check or change whether a project\'s new deliveries upload from Dropbox to Frame.io automatically ("auto upload", "frame upload", "mirror"). ' +
-    'Use "on" or "off" only when the latest message itself asks you to change that, never because someone mentions, reports or asks about it. Use "status" when they ask whether it is on. ' +
-    'Call it before any other tool. Not for questions about versions, comments, links, reviews or a particular file in Frame.io: those go to ask_frameio.',
-  input_schema: {
-    type: 'object' as const,
-    properties: {
-      action: { type: 'string', enum: ['status', 'on', 'off'] },
-      project: {
-        type: 'string',
-        description: 'The project number they named, like "2651", or the id of a Slack channel they linked, like "C0123ABCD". Omit for this channel\'s project.',
-      },
-    },
-    required: ['action'],
-  },
+    'Use only when the latest message itself asks to check that setting, or to turn it on or off. The details are read from that message, so there is nothing to pass. ' +
+    'Not for questions about versions, comments, links, reviews or a particular file in Frame.io: those go to ask_frameio.',
+  input_schema: { type: 'object' as const, properties: {} },
 }
 
-/** Accept the ways a project gets written: "2651", "#2651", "2628_Crunchyroll", "<#C0123ABCD|name>". */
-function normalizeProject(value: unknown): unknown {
-  if (value === null || value === undefined) return undefined
-  if (typeof value !== 'string') return value
-  const text = value.trim()
-  if (!text) return undefined
-  return text.match(/^(?:<#)?(C[A-Z0-9]{6,})(?:\|[^>]*)?>?$/)?.[1]
-    ?? text.match(/^(?:project\s+)?#?(\d{2,6}[A-Za-z]?)(?![A-Za-z0-9])/i)?.[1]
-    ?? text
+export interface FrameioUploadsRequest {
+  action: 'status' | 'on' | 'off'
+  /** A project number or Slack channel id. Omitted means the channel's own project. */
+  project?: string
 }
 
-export const frameioUploadsSchema = z
-  .object({
-    action: z.enum(['status', 'on', 'off']),
-    project: z.preprocess(normalizeProject, z.string().regex(/^(?:\d{2,6}[A-Za-z]?|C[A-Z0-9]{6,})$/).optional()),
-  })
-  .strict()
+export const ASK_FOR_UPLOAD_REQUEST =
+  'Nothing changed. To check or change automatic uploads, tell me in one message, like "turn off Frame.io uploads for project 2651".'
 
-const SETTING_RE = /\b(?:frame|auto|upload|mirror|sync|import)/i
-const CHANGE_RE = /\b(?:turn|switch|toggle|shut|disabl|deactivat|enabl|re-?enabl|activat|reactivat|stop|start|resum|paus|skip|kill|remov|(?:add|off|no|don['’]?t|keep)\b)/i
+const READ_REQUEST_PROMPT = `You read one Slack message sent to Kit, a studio assistant, and report what it asks about one setting: whether a project's new deliveries upload from Dropbox to Frame.io automatically (also called auto upload, frame upload, mirroring or syncing).
+action: "off" if the sender asks Kit to turn that off now. "on" if they ask Kit to turn it on now. "status" if they ask whether it is on. "none" for anything else, including a report, a complaint, a condition, a negation, something quoted from someone else, one particular file or upload, or anything unclear.
+project: the project they name, copied exactly as written: its number, name or linked channel. Empty if they name none or say "this project".`
+
+const readSchema = z.object({ action: z.enum(['status', 'on', 'off', 'none']), project: z.string() })
 
 /**
- * Did this person's own message ask for the change? Kit also reads what others
- * wrote in the channel, and their words must never change a project through
- * someone else's permission. When unsure, Kit asks instead of changing anything.
+ * What the sender's own message asks for, or null if it isn't clearly a request.
+ *
+ * Kit's main conversation also holds what other people wrote, and their words
+ * must never change a project through the sender's permission. So this is a
+ * separate reading that sees the sender's message and nothing else.
  */
-export function asksForUploadChange(message: string, request: { project?: string }): boolean {
-  return SETTING_RE.test(message) && CHANGE_RE.test(message)
-    && (!request.project || message.toLowerCase().includes(request.project.toLowerCase()))
+export async function readUploadsRequest(message: string): Promise<FrameioUploadsRequest | null> {
+  const response = await anthropic.messages.create({
+    model: ORCHESTRATOR_MODEL,
+    max_tokens: 2048,
+    output_config: {
+      effort: 'low',
+      format: {
+        type: 'json_schema',
+        schema: {
+          type: 'object',
+          properties: {
+            action: { type: 'string', enum: ['status', 'on', 'off', 'none'] },
+            project: { type: 'string' },
+          },
+          required: ['action', 'project'],
+          additionalProperties: false,
+        },
+      },
+    },
+    system: READ_REQUEST_PROMPT,
+    messages: [{ role: 'user', content: message }],
+  })
+  if (response.stop_reason !== 'end_turn') return null
+  const text = response.content.find((block) => block.type === 'text')
+  let json: unknown
+  try { json = JSON.parse(text?.type === 'text' ? text.text : '') } catch { return null }
+  const read = readSchema.safeParse(json)
+  if (!read.success || read.data.action === 'none') return null
+
+  const named = read.data.project.trim()
+  // A number they wrote must never be dropped in favour of this channel's project.
+  if (!named) return /(?:^|\D)\d{4}(?!\d)/.test(message.replace(/<[^>]*>/g, ' ')) ? null : { action: read.data.action }
+  const project = named.match(/^(?:<#)?(C[A-Z0-9]{6,})(?:\|[^>]*)?>?$/)?.[1]
+    ?? named.match(/^(?:project\s+)?#?(\d{2,6}[A-Za-z]?)(?![A-Za-z0-9])/i)?.[1]
+  return project && message.includes(project) ? { action: read.data.action, project } : null
 }
-
-export const ASK_FOR_UPLOAD_CHANGE =
-  'Nothing changed. To change automatic uploads, tell me in one message, like "turn off Frame.io uploads for project 2651".'
-
-export type FrameioUploadsRequest = z.infer<typeof frameioUploadsSchema>
 
 /**
  * Resolve the target project: the one they named, otherwise the channel the

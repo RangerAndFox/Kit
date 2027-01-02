@@ -17,7 +17,7 @@ import { buildOrchestratorTools } from './tools'
 import { runSpecialist } from './specialist'
 import { KIT_SYSTEM_PROMPT } from './prompts/kit-system'
 import { containsSharedSurfaceSensitiveContent } from '../../../src/lib/privacy/shared-surface'
-import { ASK_FOR_UPLOAD_CHANGE, asksForUploadChange, FRAMEIO_UPLOADS_TOOL, frameioUploadsSchema, type FrameioUploadsRequest } from '../delivery/frameio-toggle'
+import { ASK_FOR_UPLOAD_REQUEST, FRAMEIO_UPLOADS_TOOL, readUploadsRequest, type FrameioUploadsRequest } from '../delivery/frameio-toggle'
 import { currentDateLine } from './date-context'
 import { ANSWER_FROM_CONVERSATION_TOOL, answerFromConversation, DELIVERY_SPEC_INSTRUCTIONS, deliverySpecFollowup, isDeliverySpecQuestion, needsDeliverySpecFollowup } from './delivery-spec'
 import {
@@ -187,17 +187,15 @@ export async function runOrchestrator(
         if (reply) appendAssistantTurn(req.teamId, req.channel, req.userId, reply, false)
         return { reply, awaitingClarification: false }
       }
-      const uploads = toolUseBlocks.find((block) => block.name === FRAMEIO_UPLOADS_TOOL.name)
-      const uploadsRequest = frameioUploadsSchema.safeParse(uploads?.input)
-      if (frameioUploads && uploadsRequest.success) {
-        const allowed = uploadsRequest.data.action === 'status' || asksForUploadChange(req.message, uploadsRequest.data)
-        const reply = allowed ? await frameioUploads(uploadsRequest.data) : ASK_FOR_UPLOAD_CHANGE
+      if (frameioUploads && toolUseBlocks.some((block) => block.name === FRAMEIO_UPLOADS_TOOL.name)) {
+        const request = await readUploadsRequest(req.message)
+        const reply = request ? await frameioUploads(request) : ASK_FOR_UPLOAD_REQUEST
         appendAssistantTurn(req.teamId, req.channel, req.userId, reply, false)
         return { reply, awaitingClarification: false }
       }
       for (const block of toolUseBlocks) {
-        if (block === uploads) {
-          toolResults.push({ type: 'tool_result', tool_use_id: block.id, is_error: true, content: 'Nothing changed. project must be a project number like "2651", or left out for this channel\'s project.' })
+        if (block.name === FRAMEIO_UPLOADS_TOOL.name) {
+          toolResults.push({ type: 'tool_result', tool_use_id: block.id, is_error: true, content: 'Not available for this message. Nothing changed.' })
           continue
         }
         if (block.name === ANSWER_FROM_CONVERSATION_TOOL.name) {
