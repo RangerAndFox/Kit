@@ -90,6 +90,7 @@ describe('runOrchestrator', () => {
     ['its own earlier post', line('Kit (you)', 'it is 23.976'), 'it is 23.976'],
     ['an app post', line('App "Frame.io"', 'New upload tiger_23.976.mp4'), 'tiger_23.976.mp4'],
     ['an attached filename', line('Stephen', 'new cut [files: tiger_23.976.mov]'), 'tiger_23.976.mov'],
+    ['a message that also covers private topics', line('Stephen', 'per the SOW, tiger delivers at 23.976'), 'tiger delivers at 23.976'],
     ['an empty quote', line('Stephen', 'we lock Wednesday'), ' '],
   ])('will not answer from %s, and searches instead', async (_name, conversation, quote) => {
     createMock.mockResolvedValueOnce(quoting(quote))

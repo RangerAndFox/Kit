@@ -16,6 +16,7 @@ import { anthropic, ORCHESTRATOR_MODEL } from './client'
 import { buildOrchestratorTools } from './tools'
 import { runSpecialist } from './specialist'
 import { KIT_SYSTEM_PROMPT } from './prompts/kit-system'
+import { containsSharedSurfaceSensitiveContent } from '../../../src/lib/privacy/shared-surface'
 import { currentDateLine } from './date-context'
 import { ANSWER_FROM_CONVERSATION_TOOL, answerFromConversation, DELIVERY_SPEC_INSTRUCTIONS, deliverySpecFollowup, isDeliverySpecQuestion, needsDeliverySpecFollowup } from './delivery-spec'
 import {
@@ -154,7 +155,8 @@ export async function runOrchestrator(
       if (toolUseBlocks.some((block) => block.name === STAY_SILENT_TOOL.name)) return silence
       const fromConversation = deliverySpecInquiry && toolUseBlocks.find((block) => block.name === ANSWER_FROM_CONVERSATION_TOOL.name)
       const stated = fromConversation && answerFromConversation(fromConversation.input, req.conversation)
-      if (stated) {
+      // A message that also names a budget or contract would get the whole reply withheld in a channel.
+      if (stated && (req.isDirectMessage || !containsSharedSurfaceSensitiveContent(stated))) {
         appendAssistantTurn(req.teamId, req.channel, req.userId, stated, false, true)
         return { reply: stated, awaitingClarification: false }
       }
@@ -181,7 +183,7 @@ export async function runOrchestrator(
       }
       for (const block of toolUseBlocks) {
         if (block.name === ANSWER_FROM_CONVERSATION_TOOL.name) {
-          toolResults.push({ type: 'tool_result', tool_use_id: block.id, is_error: true, content: 'No person wrote those exact words in the conversation. Check project sources instead.' })
+          toolResults.push({ type: 'tool_result', tool_use_id: block.id, is_error: true, content: 'That message can\'t be quoted here: either no person wrote those exact words, or it also covers private topics. Check project sources instead.' })
           continue
         }
         const agentId = block.name.replace(/^ask_/, '')
