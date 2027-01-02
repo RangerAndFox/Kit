@@ -32,28 +32,40 @@ export interface FrameioToggleIntent {
   projectRef: { channelId?: string; number?: string } | null
 }
 
-// What anchors a message as a delivery-upload toggle: an explicit
-// "frameio"/"frame.io" token, the bare word "frame" WITH upload/mirror/sync
-// context, OR an "auto upload" reference. Real users routinely say
-// "auto upload for <project>" without ever naming Frame.io, so we can't
-// require the word "frame" — but a bare "frame" alone must not anchor a
-// mutation ("remove the black frame at the top" used to disable the mirror).
-const FRAMEIO_RE = /\bframe\s?\.?\s?io\b/i
-const FRAME_WORD_RE = /\bframe\b/i
-const UPLOAD_CONTEXT_RE = /\b(upload|import|mirror|sync|auto)\w*\b/i
-const AUTO_UPLOAD_RE = /\bauto[\s-]?upload(?:s|ing)?\b/i
-const UPLOAD_RE = /\bupload(?:s|ing)?\b/i
+// The setting has to be what the sentence is about, not just a word in it:
+// "what's the latest in Frame.io for 2651?" is a question for Kit, and "remove
+// the Frame.io link" must never switch a project's uploads off. So each pattern
+// captures the phrase around the verb, and only words naming the setting fit it.
+const WORD =
+  '(?:frame\\s?\\.?\\s?io|frame|auto(?:matic)?|uploads?|uploading|import(?:s|ing)?|mirror(?:ing)?|sync(?:ing)?|the|our|this|that|back|delivery|to)\\b'
+const PHRASE = `((?:${WORD}[\\s-]+)*)`
+const TAIL = `((?:[\\s-]+${WORD})*)`
+// What may follow the setting. A further noun ("link", "review") means the sentence is about that.
+const END = '(?=\\s*(?:$|[?.!,]|<#|#?\\d|(?:for|on|in|now|please|again|here|until|from|today)\\b))'
 
-// Editing / video chatter that merely says "frame" — never a toggle command.
-const FRAME_NOISE_RE = /\b(frame\s?rate|framerate|key\s?frame|keyframe|per\s?frame|frames?\s+per|frame\s?\.?io\s+link)\b/i
+const SWITCH_RE = new RegExp(`\\b(?:turn|toggle|switch|shut)(?:ing)?\\s+${PHRASE}(on|off)\\b${TAIL}${END}`, 'i')
+const VERB_RE = new RegExp(
+  `\\b(disable|deactivate|stop|skip|remove|no|enable|re-?enable|activate|reactivate|resume|start|add)\\b${TAIL}${END}`,
+  'i',
+)
+const OFF_VERB_RE = /^(?:disable|deactivate|stop|skip|remove|no)$/i
+const STATE_RE = new RegExp(
+  `^(?:(is|are|what['’]?s|what is|check|show)\\s+)?${PHRASE}(?:(?:still|currently|turned|set)\\s+)*(on|off|active|enabled|disabled|status)\\b${END}`,
+  'i',
+)
 
-// Imperative toggle verbs, checked before bare on/off so a polite question
-// ("can you turn off the upload?") reads as a command, not a status query.
-const IMP_OFF_RE = /\b(turn(?:ing)?\s+off|toggle\s+off|switch\s+off|shut\s+off|disabl\w*|deactivat\w*|stop|skip|remove|no\s+(?:frame|auto))\b/i
-const IMP_ON_RE = /\b(turn(?:ing)?\s+on|toggle\s+on|switch\s+on|enabl\w*|re-?enabl\w*|reactivat\w*|activat\w*|resume|start|add)\b/i
-const STATUS_RE = /\b(status|active|currently)\b/i
-const BARE_OFF_RE = /\boff\b/i
-const BARE_ON_RE = /\bon\b/i
+// What may come before a command: nothing, or a request. Anything else is talk about the setting.
+const REQUEST_LEAD_RE =
+  /^(?:.*\b(?:please|kit|(?:can|could|would|will) you|(?:want|need|like)(?: you)? to|let['’]?s|go ahead and))?[\s,:]*$/i
+const ASKING_RE = /\b(?:did|does|do|has|have|is|are|was|were|who|why|when|what|how|should|if)\b/i
+
+/** Does the captured phrase name the upload setting? A bare "frame" or "upload" is too vague alone. */
+function namesUploadSetting(phrase: string, hasProjectRef: boolean): boolean {
+  const upload = /\b(?:upload|import|mirror|sync)/i.test(phrase)
+  if (/\bframe\s?\.?\s?io\b/i.test(phrase)) return true
+  if (upload && /\b(?:frame|auto(?:matic)?)\b/i.test(phrase)) return true
+  return upload && hasProjectRef
+}
 
 const CHANNEL_MENTION_RE = /<#(C[A-Z0-9]+)(?:\|[^>]+)?>/i
 
@@ -69,40 +81,22 @@ export function parseFrameioToggleIntent(text: string): FrameioToggleIntent | nu
   const number = parseProjectNumber(text)
   const hasProjectRef = !!(chan || number)
 
-  // "frame.io" anchors on its own; the bare word "frame" only anchors with
-  // upload/import/mirror/sync context nearby.
-  const hasFrame =
-    FRAMEIO_RE.test(text) || (FRAME_WORD_RE.test(text) && UPLOAD_CONTEXT_RE.test(text))
-  const hasAutoUpload = AUTO_UPLOAD_RE.test(text)
-  const hasUpload = UPLOAD_RE.test(text)
-
-  const isImpOff = IMP_OFF_RE.test(text)
-  const isImpOn = IMP_ON_RE.test(text)
-  const hasStatusWord = STATUS_RE.test(text)
-  const hasToggleVerb = isImpOff || isImpOn || hasStatusWord
-
-  // Anchor: "frame"/"frameio" or "auto upload" anchor on their own. A plain
-  // "upload" needs BOTH a toggle verb and an explicit project reference to
-  // count — that keeps "can you upload the final to 2628?" from matching.
-  const anchored =
-    hasFrame || hasAutoUpload || (hasUpload && hasToggleVerb && hasProjectRef)
-  if (!anchored) return null
-
-  // "frame rate", "keyframe", etc. — framing the image, not Frame.io. Only
-  // bails when "frame" was the sole anchor (not when "auto upload" is present).
-  if (hasFrame && !hasAutoUpload && FRAME_NOISE_RE.test(text)) return null
-
-  const trimmed = text.trim()
-  const isQuestion =
-    /\?\s*$/.test(trimmed) ||
-    /^(is|are|does|do|what|what's|whats|check|show)\b/i.test(trimmed)
+  const trimmed = text.replace(/<@[A-Z0-9]+(?:\|[^>]+)?>/gi, ' ').trim()
+  const isRequest = (lead: string) => REQUEST_LEAD_RE.test(lead) && !ASKING_RE.test(lead)
 
   let action: FrameioToggleAction | null = null
-  if (isImpOff) action = 'disable'
-  else if (isImpOn) action = 'enable'
-  else if (hasStatusWord || isQuestion) action = 'status'
-  else if (BARE_OFF_RE.test(text)) action = 'disable'
-  else if (BARE_ON_RE.test(text)) action = 'enable'
+  const switched = trimmed.match(SWITCH_RE)
+  const verb = trimmed.match(VERB_RE)
+  const state = trimmed.match(STATE_RE)
+  if (switched && isRequest(trimmed.slice(0, switched.index)) && namesUploadSetting(switched[1] + switched[3], hasProjectRef)) {
+    action = switched[2].toLowerCase() === 'off' ? 'disable' : 'enable'
+  } else if (verb && isRequest(trimmed.slice(0, verb.index)) && namesUploadSetting(verb[2], hasProjectRef)) {
+    action = OFF_VERB_RE.test(verb[1]) ? 'disable' : 'enable'
+  } else if (state && namesUploadSetting(state[2], hasProjectRef)) {
+    const word = state[3].toLowerCase()
+    const bareSwitch = !state[1] && !trimmed.endsWith('?') && (word === 'on' || word === 'off')
+    action = bareSwitch ? (word === 'off' ? 'disable' : 'enable') : 'status'
+  }
   if (!action) return null
 
   const projectRef = hasProjectRef ? { channelId: chan?.[1], number } : null

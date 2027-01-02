@@ -113,4 +113,33 @@ describe('parseFrameioToggleIntent', () => {
   it('no toggle/status word → null', () => {
     assert.equal(parseFrameioToggleIntent('the frame.io review looks great'), null)
   })
+
+  // The first one was asked live and got the upload setting back instead of an answer.
+  it.each([
+    "what's the latest version in Frame.io for project 2651?",
+    'did the client add any notes in Frame.io for 2651?',
+    'did anyone turn off frame.io upload for 2651?',
+    'hey, who disabled the frame.io upload for 2651?',
+    'when was the last upload to frame.io for 2651?',
+    'is the new cut on Frame.io for 2651?',
+    'remove the Frame.io link from the 2651 doc',
+    'can you add the Frame.io link for 2651?',
+    'start a Frame.io review for 2651',
+    'turn on captions and share it to Frame.io for 2651',
+    'what is the status of the Frame.io review for 2651?',
+  ])('leaves ordinary Frame.io talk to Kit: %s', text => {
+    expect(parseFrameioToggleIntent(text)).toBeNull()
+  })
+
+  it.each([
+    ['is the frame.io upload disabled for 2651?', 'status'],
+    ["what's the frame upload status?", 'status'],
+    ['is Frame.io still on for 2651?', 'status'],
+    ['<@U0AT86B97FA> please stop uploading to Frame.io for 2651', 'disable'],
+    ['we want to turn off the Frame.io upload for 2651', 'disable'],
+    ['frame upload off for 2651', 'disable'],
+    ['Hey Kit, resume Frame.io uploads', 'enable'],
+  ])('still understands the setting: %s', (text, action) => {
+    expect(parseFrameioToggleIntent(text)?.action).toBe(action)
+  })
 })
