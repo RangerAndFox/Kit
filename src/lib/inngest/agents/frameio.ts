@@ -14,6 +14,7 @@
 import { withRetry } from '@/lib/provisioner/retry'
 import { frameioHeaders } from '@/lib/frameio/auth'
 import { findFrameioProject, readFrameioList } from '@/lib/frameio/project-lookup'
+import { resolveLinkedFile } from '@/lib/frameio/client'
 import { countByStatus, listReviewFiles, readComments, type ReviewFile } from '@/lib/frameio/review'
 import { normalizeFrameioNextLink, FRAMEIO_API_BASE, frameioProjectUrl } from '@/lib/frameio/url'
 import folderStructure from '@/lib/provisioner/folder-structure.json'
@@ -631,6 +632,12 @@ async function getComments(payload: Record<string, unknown>): Promise<AgentResul
     let fileId = String(payload.fileId || payload.assetId || '')
     let file: ReviewFile | undefined
     let projectName: string | undefined
+    let linkedName: string | undefined
+    if (!fileId && payload.link) {
+      const linked = await resolveLinkedFile(String(payload.link))
+      fileId = linked.id
+      linkedName = linked.name
+    }
     if (!fileId) {
       const project = await openProject(payload)
       if (!project.ok) return fail(action, project.error)
@@ -649,9 +656,9 @@ async function getComments(payload: Record<string, unknown>): Promise<AgentResul
       action,
       success: true,
       ...(file?.url ? { url: file.url } : {}),
-      message: `${complete ? '' : 'At least '}${comments.length} comments on ${file?.name || 'file'}`,
+      message: `${complete ? '' : 'At least '}${comments.length} comments on ${file?.name || linkedName || 'file'}`,
       data: {
-        fileId, file, projectName, total: comments.length, complete,
+        fileId, file, fileName: file?.name || linkedName, projectName, total: comments.length, complete,
         open: comments.filter((comment) => !comment.completed).length,
         comments: comments.slice(0, MAX_LISTED),
       },
@@ -754,8 +761,8 @@ export const frameioAgent: AgentDefinition = {
     },
     {
       action: 'get_comments',
-      description: 'Get review comments on a file, or on the newest file in a project',
-      inputDescription: 'fileId (Frame.io file UUID, if known), or project (a studio number such as "2651", a name, or a Frame.io project id, as the person gave it; leave out for the current channel\'s project) with optional fileName',
+      description: 'Get the name of and review comments on a file, from its link or id, or on the newest file in a project',
+      inputDescription: 'link (a Frame.io link, exactly as given), or fileId (Frame.io file UUID, if known), or project (a studio number such as "2651", a name, or a Frame.io project id, as the person gave it; leave out for the current channel\'s project) with optional fileName',
       mutates: false,
     },
     {

@@ -360,6 +360,13 @@ export async function resolveHarvestProject(query: string): Promise<{
   return { resolution: 'ambiguous', candidates: matches.slice(0, 3) }
 }
 
+/** The card's notification text, which is also what Kit sees of it later. */
+export function hoursCardText(entries: ParsedEntry[]): string {
+  return entries.every((entry) => entry.resolution === 'matched')
+    ? 'Confirm hours'
+    : 'I couldn’t place some of those hours. Tap Change, then send them again with the project number.'
+}
+
 /**
  * Render the Block Kit confirmation card.
  */
@@ -603,7 +610,7 @@ export async function handleCheckinReply(opts: {
   // Keep the confirmation card in the main chat with the reminder and receipt.
   await app.client.chat.postMessage({
     channel: open.dm_channel_id,
-    text: 'Confirm hours',
+    text: hoursCardText(resolved),
     blocks: buildConfirmBlocks({
       checkinId: open.id,
       entries: resolved,

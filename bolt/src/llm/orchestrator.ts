@@ -18,6 +18,7 @@ import { runSpecialist } from './specialist'
 import { KIT_SYSTEM_PROMPT } from './prompts/kit-system'
 import { containsSharedSurfaceSensitiveContent } from '../../../src/lib/privacy/shared-surface'
 import { ASK_FOR_UPLOAD_REQUEST, FRAMEIO_UPLOADS_TOOL, readUploadsRequest, type FrameioUploadsRequest } from '../delivery/frameio-toggle'
+import { FRAMEIO_NOTES_TOOL, frameioNotesSchema } from '../delivery/frameio-notes-tool'
 import { ASK_FOR_HOURS, HOURS_NOT_SAVED, LOG_HOURS_TOOL, logHoursSchema } from '../checkins/log-hours-tool'
 import { currentDateLine } from './date-context'
 import { ANSWER_FROM_CONVERSATION_TOOL, answerFromConversation, DELIVERY_SPEC_INSTRUCTIONS, deliverySpecFollowup, isDeliverySpecQuestion, needsDeliverySpecFollowup } from './delivery-spec'
@@ -75,6 +76,8 @@ export interface OrchestratorRequest {
    * With afterReply, the host holds the card until Kit's answer is posted, so a typed "yes" still means the card.
    */
   logHours?: (report: string, afterReply: boolean) => Promise<string>
+  /** Host-owned callback, only when the message has a Frame.io link: posts its notes, or the problem. True when shared. */
+  exportFrameioNotes?: () => Promise<boolean>
 }
 
 export interface OrchestratorResult {
@@ -120,6 +123,9 @@ export async function runOrchestrator(
   const logHours = guidanceOnly || deliverySpecInquiry || req.mayStaySilent ? undefined : req.logHours
   if (logHours) tools.push(LOG_HOURS_TOOL)
 
+  const exportFrameioNotes = guidanceOnly || deliverySpecInquiry || req.mayStaySilent ? undefined : req.exportFrameioNotes
+  if (exportFrameioNotes) tools.push(FRAMEIO_NOTES_TOOL)
+
   if (deliverySpecInquiry && req.conversation) tools.push(ANSWER_FROM_CONVERSATION_TOOL)
   if (req.mayStaySilent) tools.push(STAY_SILENT_TOOL)
 
@@ -149,6 +155,7 @@ export async function runOrchestrator(
   ]
   let searchedForDeliveryEvidence = false
   let hoursCardQueued = false
+  let notesResult: string | null = null
   for (let turn = 0; turn < MAX_TURNS; turn++) {
     const response = await anthropic.messages.create({
       model: ORCHESTRATOR_MODEL,
@@ -219,7 +226,21 @@ export async function runOrchestrator(
         }
         hoursCardQueued = true
       }
+      const notesBlock = exportFrameioNotes && notesResult === null && toolUseBlocks.find((block) => block.name === FRAMEIO_NOTES_TOOL.name)
+      if (exportFrameioNotes && notesBlock) {
+        const shared = await exportFrameioNotes()
+        // The export posts its own result, so there is nothing to add unless they asked for more.
+        const alone = toolUseBlocks.length === 1 && !hoursCardQueued
+        if (alone && !frameioNotesSchema.safeParse(notesBlock.input).data?.also_asked) return { reply: '', awaitingClarification: false }
+        notesResult = shared
+          ? 'The spreadsheet of notes is posted. Don\'t mention it. Answer the rest of their message.'
+          : 'The notes could not be exported, and they have been told why. Don\'t mention it. Answer the rest of their message.'
+      }
       for (const block of toolUseBlocks) {
+        if (block.name === FRAMEIO_NOTES_TOOL.name) {
+          toolResults.push({ type: 'tool_result', tool_use_id: block.id, ...(notesResult ? {} : { is_error: true }), content: notesResult || 'Not available for this message.' })
+          continue
+        }
         if (block.name === LOG_HOURS_TOOL.name) {
           toolResults.push(block === hoursBlock
             ? { type: 'tool_result', tool_use_id: block.id, content: 'The card to confirm will appear right after your answer. Nothing is logged yet. Don\'t mention it. Answer the rest of their message.' }

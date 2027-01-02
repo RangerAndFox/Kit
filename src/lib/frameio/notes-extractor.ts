@@ -10,16 +10,12 @@
  */
 
 import {
-  detectFrameIoLink,
-  resolveShortLink,
-  getReviewLinkAssets,
-  getAsset,
+  resolveLinkedFile,
   getAssetComments,
   getFrameAtTimecode,
   downloadImage,
   formatTimecode,
   type FrameIoComment,
-  type FrameIoAsset,
 } from './client'
 
 export interface NoteRow {
@@ -48,35 +44,7 @@ export interface ExtractionResult {
  * Returns the xlsx file as a Buffer ready for Slack upload.
  */
 export async function extractFrameIoNotes(url: string): Promise<ExtractionResult> {
-  let link = detectFrameIoLink(url)
-  if (!link) {
-    throw new Error('Could not parse Frame.io URL. Expected a review, player, or short link.')
-  }
-
-  // If it's a short link (f.io/xxx), resolve it to a full URL first
-  if (link.type === 'short') {
-    console.log('[FrameIO] Resolving short link:', link.url)
-    const resolved = await resolveShortLink(link.url)
-    if (!resolved) {
-      throw new Error(`Could not resolve short link: ${link.url}`)
-    }
-    link = resolved
-  }
-
-  // Resolve to asset(s)
-  let assets: FrameIoAsset[]
-  if (link.type === 'review') {
-    assets = await getReviewLinkAssets(link.id)
-    if (assets.length === 0) {
-      throw new Error('Review link has no assets.')
-    }
-  } else {
-    const asset = await getAsset(link.id)
-    assets = [asset]
-  }
-
-  // For now, process the first video asset
-  const videoAsset = assets.find(a => a.type === 'file' || a.duration) || assets[0]
+  const videoAsset = await resolveLinkedFile(url)
 
   // Fetch comments
   const comments = await getAssetComments(videoAsset.id)

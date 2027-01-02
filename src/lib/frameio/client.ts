@@ -322,3 +322,20 @@ export async function resolveShortLink(shortUrl: string): Promise<{
     return null
   }
 }
+
+/** The file a Frame.io link points to. A review link with several files gives its first video. */
+export async function resolveLinkedFile(text: string): Promise<FrameIoAsset> {
+  let link: { type: 'review' | 'asset' | 'short'; id: string; url: string } | null = detectFrameIoLink(text)
+  if (!link) {
+    throw new Error('Could not parse Frame.io URL. Expected a review, player, or short link.')
+  }
+  if (link.type === 'short') {
+    const shortUrl = link.url
+    link = await resolveShortLink(shortUrl)
+    if (!link) throw new Error(`Could not resolve short link: ${shortUrl}`)
+  }
+  if (link.type === 'asset') return getAsset(link.id)
+  const assets = await getReviewLinkAssets(link.id)
+  if (assets.length === 0) throw new Error('Review link has no assets.')
+  return assets.find((asset) => asset.type === 'file' || asset.duration) || assets[0]
+}
