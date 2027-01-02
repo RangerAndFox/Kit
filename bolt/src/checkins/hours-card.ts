@@ -9,6 +9,7 @@ import type { App } from '@slack/bolt'
 
 interface PostedMessage {
   ts?: string
+  text?: string
   bot_id?: string
   latest_reply?: string
   blocks?: Array<{ type?: string; elements?: unknown[] }>
@@ -43,10 +44,11 @@ export async function answeredHoursCard(opts: {
       const page = await app.client.conversations.replies({ channel: channelId, ts, latest: messageTs, inclusive: true, limit: 200 })
       return { ts, messages: (page.messages || []) as PostedMessage[] }
     }))
-    // In a thread, the reply answers the message right above it, even if a card was posted elsewhere since.
+    // A reply right under Kit's question in a thread answers that, even if a card was posted elsewhere since.
     const own = replies.find(({ ts, messages }) => ts === threadTs || messages.some((message) => message.ts === messageTs))
     const above = own?.messages.filter((message) => earlier(message.ts)).sort((a, b) => Number(b.ts) - Number(a.ts))[0]
-    if (above?.bot_id && !hoursCardId(above)) return null
+    const asks = !!above?.text?.replace(/<[^>]*>|https?:\/\/\S+/g, '').includes('?')
+    if (above?.bot_id && asks && !hoursCardId(above)) return null
     const posts = [...top, ...replies.flatMap(({ messages }) => messages)]
       .filter((message) => message.bot_id && earlier(message.ts))
       .sort((a, b) => Number(b.ts) - Number(a.ts))

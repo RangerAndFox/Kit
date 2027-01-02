@@ -160,6 +160,8 @@ describe('a typed yes', () => {
     const question = [{ ts: '20.0', text: '4h on Rayfin. is V3 up?' }, kitSaid('30.0', 'Found two. Want the latest?')]
     expect(await asks([thread, card('40.0')], question, '20.0')).toBe(null)
     expect(await asks([thread, card('40.0')], [...question, { ts: '50.0', text: 'no' }])).toBe(null)
+    // An answer that asks nothing leaves the later card as the only thing to say yes to.
+    expect(await asks([thread, card('40.0')], [kitSaid('30.0', 'IQ is due Friday: <https://x.co/a?b=1>')], '20.0')).toBe('c40.0')
   })
   it('does not log hours when Slack can’t be read', async () => {
     const { app } = slack()
