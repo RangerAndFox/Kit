@@ -17,6 +17,7 @@ import { buildOrchestratorTools } from './tools'
 import { runSpecialist } from './specialist'
 import { KIT_SYSTEM_PROMPT } from './prompts/kit-system'
 import { containsSharedSurfaceSensitiveContent } from '../../../src/lib/privacy/shared-surface'
+import { FRAMEIO_UPLOADS_TOOL, frameioUploadsSchema, type FrameioUploadsRequest } from '../delivery/frameio-toggle'
 import { currentDateLine } from './date-context'
 import { ANSWER_FROM_CONVERSATION_TOOL, answerFromConversation, DELIVERY_SPEC_INSTRUCTIONS, deliverySpecFollowup, isDeliverySpecQuestion, needsDeliverySpecFollowup } from './delivery-spec'
 import {
@@ -66,6 +67,8 @@ export interface OrchestratorRequest {
   deliveryProjectKnown?: boolean
   /** Host-owned callback: model can offer a private card, never execute it. */
   openCommand?: (request: unknown) => Promise<string>
+  /** Host-owned callback: checks permission, then reads or changes the project's upload setting. */
+  frameioUploads?: (request: FrameioUploadsRequest) => Promise<string>
 }
 
 export interface OrchestratorResult {
@@ -104,6 +107,9 @@ export async function runOrchestrator(
   const tools = guidanceOnly ? [] : buildOrchestratorTools()
   if (!deliverySpecInquiry) tools.push(EXPLAIN_KIT_COMMAND_TOOL)
   if (req.openCommand && !guidanceOnly && !deliverySpecInquiry) tools.push(OPEN_KIT_COMMAND_TOOL)
+  // Only for someone addressing Kit: a stray thread reply must not change a project.
+  const frameioUploads = guidanceOnly || deliverySpecInquiry || req.mayStaySilent ? undefined : req.frameioUploads
+  if (frameioUploads) tools.push(FRAMEIO_UPLOADS_TOOL)
 
   if (deliverySpecInquiry && req.conversation) tools.push(ANSWER_FROM_CONVERSATION_TOOL)
   if (req.mayStaySilent) tools.push(STAY_SILENT_TOOL)
@@ -181,7 +187,20 @@ export async function runOrchestrator(
         if (reply) appendAssistantTurn(req.teamId, req.channel, req.userId, reply, false)
         return { reply, awaitingClarification: false }
       }
+      // After a search, fetched text could be what is asking, so only a first step counts.
+      const uploads = toolUseBlocks.find((block) => block.name === FRAMEIO_UPLOADS_TOOL.name)
+      const uploadsRequest = frameioUploadsSchema.safeParse(uploads?.input)
+      if (frameioUploads && uploadsRequest.success && (turn === 0 || uploadsRequest.data.action === 'status')) {
+        const reply = await frameioUploads(uploadsRequest.data)
+        const asking = reply.endsWith('?')
+        appendAssistantTurn(req.teamId, req.channel, req.userId, reply, asking)
+        return { reply, awaitingClarification: asking }
+      }
       for (const block of toolUseBlocks) {
+        if (block === uploads) {
+          toolResults.push({ type: 'tool_result', tool_use_id: block.id, is_error: true, content: 'Nothing changed. Ask them to tell you directly, with the project number.' })
+          continue
+        }
         if (block.name === ANSWER_FROM_CONVERSATION_TOOL.name) {
           toolResults.push({ type: 'tool_result', tool_use_id: block.id, is_error: true, content: 'That message can\'t be quoted here: either no person wrote those exact words, or it also covers private topics. Check project sources instead.' })
           continue

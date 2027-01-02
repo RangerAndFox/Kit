@@ -34,7 +34,7 @@ import { isNoteTrigger } from '../notes/keyword'
 import { handleNoteMessage } from '../notes/handler'
 import { handleBrainIngestMessage } from '../brain/handler'
 import { handleRoleMessage } from '../roles/handler'
-import { handleFrameioToggleMessage } from '../delivery/frameio-toggle'
+import { frameioUploads } from '../delivery/frameio-toggle'
 import { handleSpecIntakeReply } from '../delivery/spec-intake'
 import { channelHasOpenSpecIntake } from '../../../src/lib/delivery/spec-intake-store'
 import { maybeParticipate } from '../participation/participant'
@@ -639,28 +639,6 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
       console.error('[Bolt] role handler failed:', err.message || err)
     }
 
-    // ── Fast path 3.6: Frame.io upload toggle ───────────────
-    // "@Kit turn off Frame.io upload" / "is frame upload on?" etc. Producers and
-    // admins can change it; anyone can check status. Runs after the Frame.io
-    // *link* fast path above, so review links are never captured here.
-    try {
-      const handledToggle = await handleFrameioToggleMessage({
-        app,
-        channelId,
-        userId,
-        text: messageText,
-        threadTs: assistantThreadTs,
-        workspaceId,
-        caller: user,
-      })
-      if (handledToggle) {
-        await clearThinking(app, channelId, replyThreadTs || threadTs)
-        return
-      }
-    } catch (err: any) {
-      console.error('[Bolt] frame.io toggle handler failed:', err.message || err)
-    }
-
     // ── Fast path 4: Notes capture ───────────────────────────
     if (isNoteTrigger(messageText)) {
       try {
@@ -731,6 +709,7 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
       conversation: conversation?.text,
       mayStaySilent: !!followup,
       isDirectMessage: channelType === 'im',
+      frameioUploads: (request) => frameioUploads(request, { channelId, userId, workspaceId, caller: user }),
       openCommand: (request) => offerNaturalCommand({ app, userId, teamId, channelId, threadTs: replyThreadTs, messageTs }, request),
     })
 

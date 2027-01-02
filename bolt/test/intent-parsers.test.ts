@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest'
 
 import { parseRoleIntent } from '../src/roles/keyword'
-import { parseFrameioToggleIntent } from '../src/delivery/frameio-toggle'
 import { looksLikeHoursIntent } from '../src/checkins/adhoc'
 import { isUpdateProjectTrigger } from '../src/handlers/updateproject-card'
 import {
@@ -103,34 +102,6 @@ describe('parseRoleIntent (structural matching)', () => {
 
   it('requires a real mention', () => {
     expect(parseRoleIntent('make Allyson a producer')).toBeNull()
-  })
-})
-
-describe('parseFrameioToggleIntent (anchor tightening)', () => {
-  it('matches explicit frame.io toggles', () => {
-    expect(parseFrameioToggleIntent('turn off frame.io upload for 2628')).toMatchObject({
-      action: 'disable',
-    })
-    expect(parseFrameioToggleIntent('turn frameio back on for project 2628')).toMatchObject({
-      action: 'enable',
-    })
-    expect(parseFrameioToggleIntent('is frame upload on for 2628?')).toMatchObject({
-      action: 'status',
-    })
-    expect(parseFrameioToggleIntent('turn off auto upload for 2628')).toMatchObject({
-      action: 'disable',
-    })
-  })
-
-  it('does NOT treat editing chatter about frames as a toggle', () => {
-    // The old matcher disabled the project mirror from this.
-    expect(parseFrameioToggleIntent('remove the black frame at the top')).toBeNull()
-    expect(parseFrameioToggleIntent('can you stop on the last frame of the intro')).toBeNull()
-    expect(parseFrameioToggleIntent('skip the freeze frame')).toBeNull()
-  })
-
-  it('still ignores frame-rate/keyframe noise', () => {
-    expect(parseFrameioToggleIntent('set the frame rate to 24 and stop the upload')).toBeNull()
   })
 })
 

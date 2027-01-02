@@ -10,7 +10,7 @@ vi.mock('../src/onboarding/keyword', () => ({ isOnboardTrigger: () => true, hand
 vi.mock('../src/onboarding/state', () => ({ getPendingOnboarding: () => ({ pending: true }) }))
 vi.mock('../src/handlers/newproject-intake', async () => ({ ...await vi.importActual('../src/handlers/newproject-intake'), sendNewProjectIntake: newProject }))
 vi.mock('../src/roles/handler', () => ({ handleRoleMessage: role }))
-vi.mock('../src/delivery/frameio-toggle', () => ({ handleFrameioToggleMessage: toggle }))
+vi.mock('../src/delivery/frameio-toggle', async () => ({ ...await vi.importActual('../src/delivery/frameio-toggle'), frameioUploads: toggle }))
 vi.mock('../src/notes/handler', () => ({ handleNoteMessage: note }))
 vi.mock('../../src/lib/frameio/slack-handler', () => ({ messageHasFrameIoLink: () => true, handleFrameIoLink: frame }))
 vi.mock('../src/checkins/adhoc', () => ({ looksLikeHoursIntent: () => true, handleAdhocHoursEntry: adhoc }))
