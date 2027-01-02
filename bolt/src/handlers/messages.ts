@@ -26,9 +26,11 @@ import type { Block, KnownBlock } from '@slack/types'
 import { createAdminClient } from '../../../src/lib/supabase/admin'
 import { guardSharedSlackReply } from '../../../src/lib/privacy/shared-surface'
 import { resolveUserContext } from '../../../src/lib/inngest/access-control'
-import { isBareFrameIoLink, messageHasFrameIoLink, handleFrameIoLink } from '../../../src/lib/frameio/slack-handler'
+import { isBareFrameIoLink, handleFrameIoLink } from '../../../src/lib/frameio/slack-handler'
 import { handleAdhocHoursEntry } from '../checkins/adhoc'
 import { answeredHoursCard } from '../checkins/hours-card'
+import { frameIoLinks } from '../../../src/lib/frameio/client'
+import { notesExporter } from '../delivery/frameio-notes-tool'
 import { ASK_FOR_HOURS, HOURS_NOT_SAVED } from '../checkins/log-hours-tool'
 import { handleOnboardKeyword, isOnboardTrigger } from '../onboarding/keyword'
 import { getPendingOnboarding } from '../onboarding/state'
@@ -557,7 +559,8 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
     }
   }
 
-  const exportFrameioNotes = () => handleFrameIoLink({ text: messageText, channelId, threadTs, messageTs, userId, workspaceId: workspaceId || '' })
+  const reviewLinks = frameIoLinks(messageText)
+  const exportFrameioNotes = notesExporter(reviewLinks, (link) => handleFrameIoLink({ text: link, channelId, threadTs, messageTs, userId, workspaceId: workspaceId || '' }))
 
   // Instruction questions must bypass ALL action handlers, including a
   // pending onboarding flow or notes/hour parsers from an earlier turn.
@@ -565,7 +568,7 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
     // ── Fast path 1: a Frame.io link and nothing else ────────
     // With any words beside it, Kit reads what they want done with the link.
     if (isBareFrameIoLink(messageText)) {
-      await exportFrameioNotes()
+      for (const link of reviewLinks) await exportFrameioNotes(link)
       return
     }
 
@@ -580,7 +583,8 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
     const hasPendingOnboard = !!getPendingOnboarding(channelId, userId)
     // "2h onboarding Sam" is hours, so Kit reads it.
     const mayReportHours = channelType === 'im' && opensWithHours(messageText)
-    if (!mayReportHours && (isOnboardTrigger(messageText) || hasPendingOnboard)) {
+    // A link is rarely the answer onboarding was waiting for.
+    if (!mayReportHours && (isOnboardTrigger(messageText) || (hasPendingOnboard && !reviewLinks.length))) {
       const handled = await handleOnboardKeyword({
         app,
         channelId,
@@ -612,7 +616,7 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
     }
 
     // ── Fast path 4: Notes capture ───────────────────────────
-    if (isNoteTrigger(messageText)) {
+    if (!reviewLinks.length && isNoteTrigger(messageText)) {
       try {
         const handled = await handleNoteMessage({
           app,
@@ -694,7 +698,7 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
       isDirectMessage: channelType === 'im',
       frameioUploads: (request) => frameioUploads(request, { channelId, userId, workspaceId, caller: user }),
       openCommand: (request) => offerNaturalCommand({ app, userId, teamId, channelId, threadTs: replyThreadTs, messageTs }, request),
-      exportFrameioNotes: messageHasFrameIoLink(messageText) ? exportFrameioNotes : undefined,
+      exportFrameioNotes: reviewLinks.length ? exportFrameioNotes : undefined,
       logHours: channelType !== 'im' ? undefined : async (report, afterReply) => {
         reportedHours = true
         if (!afterReply) return showHoursCard(report)

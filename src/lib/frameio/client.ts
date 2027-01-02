@@ -82,16 +82,17 @@ export interface FrameIoAsset {
  *   https://app.frame.io/shares/{id}
  */
 export function parseReviewUrl(url: string): string | null {
-  const match = url.match(/frame\.io\/(?:reviews|shares)\/([a-f0-9-]+)/i)
+  const match = url.match(/frame\.io\/(?:reviews|shares?)\/([a-f0-9-]+)/i)
   return match ? match[1] : null
 }
 
 /**
  * Extract a file ID from a Frame.io player URL.
  *   https://app.frame.io/player/{file_id}
+ *   https://next.frame.io/project/{project_id}/view/{file_id}
  */
 export function parseAssetUrl(url: string): string | null {
-  const match = url.match(/frame\.io\/player\/([a-f0-9-]+)/i)
+  const match = url.match(/frame\.io\/(?:player|project\/[a-f0-9-]+\/view)\/([a-f0-9-]+)/i)
   return match ? match[1] : null
 }
 
@@ -285,6 +286,12 @@ export function detectFrameIoLink(text: string): {
   if (shortMatch) return { type: 'short', id: shortMatch[1], url }
 
   return null
+}
+
+/** Every Frame.io link in a message that points to a file or a review. */
+export function frameIoLinks(text: string): string[] {
+  const urls = (text.match(/https?:\/\/[^\s>|]+/g) || []).flatMap((url) => detectFrameIoLink(url)?.url ?? [])
+  return [...new Set(urls)]
 }
 
 /**

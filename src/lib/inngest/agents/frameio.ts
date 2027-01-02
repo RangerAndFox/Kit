@@ -14,7 +14,7 @@
 import { withRetry } from '@/lib/provisioner/retry'
 import { frameioHeaders } from '@/lib/frameio/auth'
 import { findFrameioProject, readFrameioList } from '@/lib/frameio/project-lookup'
-import { resolveLinkedFile } from '@/lib/frameio/client'
+import { detectFrameIoLink, resolveLinkedFile } from '@/lib/frameio/client'
 import { countByStatus, listReviewFiles, readComments, type ReviewFile } from '@/lib/frameio/review'
 import { normalizeFrameioNextLink, FRAMEIO_API_BASE, frameioProjectUrl } from '@/lib/frameio/url'
 import folderStructure from '@/lib/provisioner/folder-structure.json'
@@ -633,8 +633,13 @@ async function getComments(payload: Record<string, unknown>): Promise<AgentResul
     let file: ReviewFile | undefined
     let projectName: string | undefined
     let linkedName: string | undefined
-    if (!fileId && payload.link) {
-      const linked = await resolveLinkedFile(String(payload.link))
+    const link = String(payload.link || '')
+    if (!fileId && link && !detectFrameIoLink(link)) {
+      // Not a file or review. A project link names the project; otherwise use what else was given.
+      if (/frame\.io\/project\//i.test(link)) payload = { ...payload, project: link }
+      else if (!payload.project) return fail(action, 'That link isn’t a Frame.io file, review or project link.')
+    } else if (!fileId && link) {
+      const linked = await resolveLinkedFile(link)
       fileId = linked.id
       linkedName = linked.name
     }
