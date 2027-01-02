@@ -114,6 +114,8 @@ export const askAgent: KitTool = {
       slackUserId: principal.slackUserId,
       slack_user_id: principal.slackUserId,
       requesterTier: user.tier,
+      // Artists may read only their channel's Frame.io project, and a channel named here is unverified.
+      ...(agent_id === 'frameio' && user.tier === 'artist' ? { channelId: undefined } : {}),
     }
     const result = await dispatch(agent_id, action, dispatchPayload)
 

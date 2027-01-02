@@ -40,7 +40,7 @@ import { channelHasOpenSpecIntake } from '../../../src/lib/delivery/spec-intake-
 import { maybeParticipate } from '../participation/participant'
 
 import { runOrchestrator } from '../llm/orchestrator'
-import { conversationContextEnabled, couldBeForKit, isKit, loadConversationContext, readThread, type ConversationContext } from '../llm/conversation-context'
+import { conversationContextEnabled, couldBeForKit, isKit, isTypedMessage, loadConversationContext, readThread, type ConversationContext } from '../llm/conversation-context'
 import { appendAssistantTurn, hasPendingClarification, hasPendingDeliverySpec } from '../llm/memory'
 import { confirmedChannelSpecs, specField } from './confirmed-specs'
 import { deliverySpecFollowup, isDeliverySpecQuestion } from '../llm/delivery-spec'
@@ -254,8 +254,8 @@ export function registerMessageHandlers(app: App) {
       }
     }
 
-    // Skip other system/edit/delete subtypes
-    if (msgEvent.subtype) return
+    // Skip other system/edit/delete subtypes, and files dropped without words
+    if (!isTypedMessage(msgEvent)) return
 
     const isDM = msgEvent.channel_type === 'im'
     const userId = msgEvent.user
@@ -305,7 +305,8 @@ export function registerMessageHandlers(app: App) {
     const hasGuidanceContext = !!pendingGuidance(guidanceScope) || pendingGuidanceClarification(guidanceScope)
     const expectingReply = hasPendingClarification(teamId, channelId, userId) || !!getPendingOnboarding(channelId, userId) || hasGuidanceContext
     const followup = isDM || expectingReply ? null : await findFollowup(app, msgEvent)
-    if (!isDM && (msgEvent.text || '').trim().length > 0 && !isGuidanceQuestion(msgEvent.text || '') && !hasGuidanceContext) {
+    // Files shared in a channel are usually for the team, so they stay out of both.
+    if (!isDM && !msgEvent.subtype && (msgEvent.text || '').trim().length > 0 && !isGuidanceQuestion(msgEvent.text || '') && !hasGuidanceContext) {
       handleBrainIngestMessage({
         app,
         channelId,

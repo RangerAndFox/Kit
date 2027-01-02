@@ -41,6 +41,7 @@ import { scanMissingTime } from './checkins/missing-time'
 import { dispatchAllPendingApprovals } from './brain/approvals'
 import { reconcileBehanceDraftSlack, registerArchiveHandlers } from './archive/handlers'
 import { registerUploadApprovalHandlers, syncUploadApprovalNotices } from './watchers/upload-approval-handlers'
+import { isTypedMessage } from './llm/conversation-context'
 import { enqueueArchiveMedia } from '../../src/lib/archive/media-worker'
 import { reconcileElevenLabsDraftSlack } from './storyboard/elevenlabs-notify'
 import { registerProjectDeletionHandlers } from './project-deletion/handlers'
@@ -110,7 +111,7 @@ const assistant = new Assistant({
       }
     }
 
-    if (m.subtype) return
+    if (!isTypedMessage(m)) return
 
     // One shared dispatcher owns every strict DM shortcut. Both Slack inbound
     // paths call it, so a card trigger cannot ship on only one of them.

@@ -16,8 +16,9 @@ import { anthropic, ORCHESTRATOR_MODEL } from './client'
 import { buildOrchestratorTools } from './tools'
 import { runSpecialist } from './specialist'
 import { KIT_SYSTEM_PROMPT } from './prompts/kit-system'
+import { containsSharedSurfaceSensitiveContent } from '../../../src/lib/privacy/shared-surface'
 import { currentDateLine } from './date-context'
-import { DELIVERY_SPEC_INSTRUCTIONS, deliverySpecFollowup, isDeliverySpecQuestion, needsDeliverySpecFollowup } from './delivery-spec'
+import { ANSWER_FROM_CONVERSATION_TOOL, answerFromConversation, DELIVERY_SPEC_INSTRUCTIONS, deliverySpecFollowup, isDeliverySpecQuestion, needsDeliverySpecFollowup } from './delivery-spec'
 import {
   loadConversation,
   appendUserTurn,
@@ -104,6 +105,7 @@ export async function runOrchestrator(
   if (!deliverySpecInquiry) tools.push(EXPLAIN_KIT_COMMAND_TOOL)
   if (req.openCommand && !guidanceOnly && !deliverySpecInquiry) tools.push(OPEN_KIT_COMMAND_TOOL)
 
+  if (deliverySpecInquiry && req.conversation) tools.push(ANSWER_FROM_CONVERSATION_TOOL)
   if (req.mayStaySilent) tools.push(STAY_SILENT_TOOL)
 
   // Re-load to include the just-appended user turn
@@ -151,7 +153,14 @@ export async function runOrchestrator(
 
       const toolResults: any[] = []
       if (toolUseBlocks.some((block) => block.name === STAY_SILENT_TOOL.name)) return silence
-      if (deliverySpecInquiry && toolUseBlocks.some(block => !block.name.startsWith('ask_'))) return deliveryFallback()
+      const fromConversation = deliverySpecInquiry && toolUseBlocks.find((block) => block.name === ANSWER_FROM_CONVERSATION_TOOL.name)
+      const stated = fromConversation && answerFromConversation(fromConversation.input, req.conversation)
+      // A message that also names a budget or contract would get the whole reply withheld in a channel.
+      if (stated && (req.isDirectMessage || !containsSharedSurfaceSensitiveContent(stated))) {
+        appendAssistantTurn(req.teamId, req.channel, req.userId, stated, false, true)
+        return { reply: stated, awaitingClarification: false }
+      }
+      if (deliverySpecInquiry && toolUseBlocks.some(block => block !== fromConversation && !block.name.startsWith('ask_'))) return deliveryFallback()
       const guidanceBlock = toolUseBlocks.find((block) => block.name === 'explain_kit_command')
       if (guidanceBlock || guidanceOnly) {
         const parsed = guidanceRequestSchema.safeParse(guidanceBlock?.input)
@@ -173,6 +182,10 @@ export async function runOrchestrator(
         return { reply, awaitingClarification: false }
       }
       for (const block of toolUseBlocks) {
+        if (block.name === ANSWER_FROM_CONVERSATION_TOOL.name) {
+          toolResults.push({ type: 'tool_result', tool_use_id: block.id, is_error: true, content: 'That message can\'t be quoted here: either no person wrote those exact words, or it also covers private topics. Check project sources instead.' })
+          continue
+        }
         const agentId = block.name.replace(/^ask_/, '')
         const query = block.input?.query || ''
         const summary = await runSpecialist(agentId, query, req.user, {

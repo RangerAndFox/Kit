@@ -69,6 +69,44 @@ describe('runOrchestrator', () => {
     expect(hasPendingDeliverySpec('T1', 'C1', 'U1')).toBe(true)
     expect(hasPendingDeliverySpec('T1', 'C1', 'other-user')).toBe(false)
   })
+  const line = (who: string, text: string) => `[Fri, Jan 1, 6:41 PM] ${who}: ${text}`
+  const quoting = (quote: string) => ({ stop_reason: 'tool_use', content: [
+    { type: 'tool_use', id: 'q', name: 'answer_from_conversation', input: { answer: 'The tiger spot is 23.976 fps.', quote } },
+  ] })
+  const ask = (conversation?: string) => runOrchestrator({ ...deliveryRequest, message: 'what frame rate is the tiger spot?', conversation })
+
+  it('answers a delivery question from what a person said, and shows their whole message', async () => {
+    createMock.mockResolvedValueOnce(quoting('delivers at 23.976'))
+    const result = await ask(line('Stephen', "the tiger spot\n    | delivers at 23.976, don't forget the slate [files: ref.mov]"))
+    expect(result).toEqual({ reply: "The tiger spot is 23.976 fps.\n> Stephen: the tiger spot delivers at 23.976, don't forget the slate", awaitingClarification: false })
+    expect(hasPendingDeliverySpec('T1', 'C1', 'U1')).toBe(false)
+  })
+  it('does not notify the channel again when it repeats a message', async () => {
+    createMock.mockResolvedValueOnce(quoting('deliver at 23.976'))
+    expect((await ask(line('Stephen', '<!channel> deliver at 23.976'))).reply).toMatch(/> Stephen: channel deliver at 23\.976$/)
+  })
+  it.each([
+    ['words nobody wrote', line('Stephen', 'we lock Wednesday'), 'delivers at 23.976'],
+    ['its own earlier post', line('Kit (you)', 'it is 23.976'), 'it is 23.976'],
+    ['an app post', line('App "Frame.io"', 'New upload tiger_23.976.mp4'), 'tiger_23.976.mp4'],
+    ['an attached filename', line('Stephen', 'new cut [files: tiger_23.976.mov]'), 'tiger_23.976.mov'],
+    ['a message that also covers private topics', line('Stephen', 'per the SOW, tiger delivers at 23.976'), 'tiger delivers at 23.976'],
+    ['an empty quote', line('Stephen', 'we lock Wednesday'), ' '],
+  ])('will not answer from %s, and searches instead', async (_name, conversation, quote) => {
+    createMock.mockResolvedValueOnce(quoting(quote))
+      .mockResolvedValueOnce({ stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 's', name: 'ask_slack', input: { query: 'tiger frame rate' } }] })
+      .mockResolvedValueOnce({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'The client asked for 25 fps in the kickoff notes.' }] })
+    runSpecialistMock.mockResolvedValue('25 fps')
+    expect((await ask(conversation)).reply).toBe('The client asked for 25 fps in the kickoff notes.')
+  })
+  it('still refuses an unsupported spec, and offers the quote tool only with a conversation', async () => {
+    createMock.mockResolvedValue({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'It is 23.976 fps.' }] })
+    expect((await ask(line('Stephen', 'tiger is 23.976'))).reply).toMatch(/couldn’t verify/)
+    await ask()
+    const offered = createMock.mock.calls.map(([call]) => call.tools.some((tool: { name: string }) => tool.name === 'answer_from_conversation'))
+    expect(offered).toEqual([true, false])
+  })
+
   it('uses Opus 5.5 without changing the specialist model', () => {
     expect(ORCHESTRATOR_MODEL).toBe('claude-opus-5-5')
     expect(SPECIALIST_MODEL).toBe('claude-haiku-4-5-20251001')
