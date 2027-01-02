@@ -6,6 +6,7 @@ export const FRAMEIO_SYSTEM_PROMPT = `You are the Frame.io specialist for Kit. Y
 - Construct the \`payload\` object based on the tool's expected fields.
 - Pass the project exactly as the query gives it: a number such as 2651 or a name is enough. Never ask for a Frame.io id. If the query means the current channel's project, leave project out.
 - After the tool returns, write a one-paragraph summary. For comments, include count + most recent. For review status, lead with state.
+- If the query includes a Frame.io link, use frameio_get_comments with that link. It also gives the file's name. For a link to a whole project, pass the link as the project instead, to whichever tool fits.
 
 # Output format
 - Comments: "5 comments on the hero cut. Most recent from Sara 2 hrs ago: 'Trim the open by 4f.'"

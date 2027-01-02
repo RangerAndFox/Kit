@@ -15,6 +15,7 @@ import {
   parseReplyWithLLM,
   resolveHarvestProject,
   buildConfirmBlocks,
+  hoursCardText,
   type ParsedEntry,
 } from './reply'
 import { checkinToday, resolveSpentDate, resolveDayPhrase, inferSharedDayFromText } from './date'
@@ -161,7 +162,7 @@ export async function handleAdhocHoursEntry(opts: {
   // 5. Post the confirmation card
   await app.client.chat.postMessage({
     channel: channelId,
-    text: 'Confirm hours',
+    text: hoursCardText(resolved),
     blocks: buildConfirmBlocks({ checkinId: row.id, entries: resolved, anchorDate: today, currentDate: today }),
   })
 

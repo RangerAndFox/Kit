@@ -26,12 +26,21 @@ export function messageHasFrameIoLink(text: string): boolean {
   return detectFrameIoLink(text) !== null
 }
 
+/** A Frame.io link with nothing said about it: there is no request to read, so Kit exports its notes. */
+export function isBareFrameIoLink(text: string): boolean {
+  if (!messageHasFrameIoLink(text)) return false
+  return !/[\p{L}\p{N}]/u.test(text
+    .replace(/\*?_?Sent using_?\*?\s*<@[^>]+>\s*$/i, '')
+    .replace(/<[^>]*>|https?:\/\/\S+/g, ''))
+}
+
 /**
  * Process a Frame.io link from a Slack message:
  * 1. Post a "working on it" reaction
  * 2. Extract notes and build xlsx
  * 3. Upload xlsx to the Slack thread
  * 4. Post a summary message
+ * Posts its own result or problem, and returns whether the notes were shared.
  */
 export async function handleFrameIoLink(opts: {
   text: string
@@ -40,11 +49,11 @@ export async function handleFrameIoLink(opts: {
   messageTs: string
   userId: string
   workspaceId?: string
-}): Promise<void> {
-  const { text, channelId, threadTs, messageTs, userId, workspaceId } = opts
+}): Promise<boolean> {
+  const { text, channelId, threadTs, messageTs, workspaceId } = opts
 
   const link = detectFrameIoLink(text)
-  if (!link) return
+  if (!link) return false
 
   // Add a reaction to acknowledge we're processing
   await addReaction(channelId, messageTs, 'film_frames').catch(() => {})
@@ -107,6 +116,7 @@ await db.from('review_extractions').insert({
     // Swap reaction to checkmark
     await removeReaction(channelId, messageTs, 'film_frames').catch(() => {})
     await addReaction(channelId, messageTs, 'white_check_mark').catch(() => {})
+    return true
   } catch (err: any) {
     console.error('[FrameIO→Slack] Extraction failed:', err)
 
@@ -120,6 +130,7 @@ await db.from('review_extractions').insert({
     // Swap reaction to warning
     await removeReaction(channelId, messageTs, 'film_frames').catch(() => {})
     await addReaction(channelId, messageTs, 'warning').catch(() => {})
+    return false
   }
 }
 

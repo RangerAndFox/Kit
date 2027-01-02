@@ -12,7 +12,7 @@ vi.mock('../src/handlers/newproject-intake', async () => ({ ...await vi.importAc
 vi.mock('../src/roles/handler', () => ({ handleRoleMessage: role }))
 vi.mock('../src/delivery/frameio-toggle', async () => ({ ...await vi.importActual('../src/delivery/frameio-toggle'), frameioUploads: toggle }))
 vi.mock('../src/notes/handler', () => ({ handleNoteMessage: note }))
-vi.mock('../../src/lib/frameio/slack-handler', () => ({ messageHasFrameIoLink: () => true, handleFrameIoLink: frame }))
+vi.mock('../../src/lib/frameio/slack-handler', () => ({ messageHasFrameIoLink: () => true, isBareFrameIoLink: () => true, handleFrameIoLink: frame }))
 vi.mock('../src/checkins/adhoc', () => ({ handleAdhocHoursEntry: adhoc }))
 import { handleConversationalMessage, handleDmShortcut } from '../src/handlers/messages'
 import { pendingGuidance, rememberGuidanceClarification } from '../src/handlers/guidance-followup'

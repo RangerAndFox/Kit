@@ -82,16 +82,18 @@ export interface FrameIoAsset {
  *   https://app.frame.io/shares/{id}
  */
 export function parseReviewUrl(url: string): string | null {
-  const match = url.match(/frame\.io\/(?:reviews|shares)\/([a-f0-9-]+)/i)
+  const match = url.match(/frame\.io\/(?:reviews|shares?)\/([a-f0-9-]+)/i)
   return match ? match[1] : null
 }
 
 /**
  * Extract a file ID from a Frame.io player URL.
  *   https://app.frame.io/player/{file_id}
+ *   https://next.frame.io/project/{project_id}/view/{file_id}
+ *   https://next.frame.io/share/{share_id}/view/{file_id}
  */
 export function parseAssetUrl(url: string): string | null {
-  const match = url.match(/frame\.io\/player\/([a-f0-9-]+)/i)
+  const match = url.match(/frame\.io\/(?:player|(?:project|reviews|shares?)\/[a-f0-9-]+\/view)\/([a-f0-9-]+)/i)
   return match ? match[1] : null
 }
 
@@ -275,16 +277,23 @@ export function detectFrameIoLink(text: string): {
   const url = urlMatch[1]
   try { frameioPublicUrl(url) } catch { return null }
 
-  const reviewId = parseReviewUrl(url)
-  if (reviewId) return { type: 'review', id: reviewId, url }
-
+  // A file opened inside a share means that file, not the whole share.
   const assetId = parseAssetUrl(url)
   if (assetId) return { type: 'asset', id: assetId, url }
+
+  const reviewId = parseReviewUrl(url)
+  if (reviewId) return { type: 'review', id: reviewId, url }
 
   const shortMatch = url.match(/f\.io\/([a-zA-Z0-9]+)/i)
   if (shortMatch) return { type: 'short', id: shortMatch[1], url }
 
   return null
+}
+
+/** Every Frame.io link in a message that points to a file or a review. */
+export function frameIoLinks(text: string): string[] {
+  const urls = (text.match(/https?:\/\/[^\s>|]+/g) || []).flatMap((url) => detectFrameIoLink(url)?.url ?? [])
+  return [...new Set(urls)]
 }
 
 /**
@@ -300,11 +309,11 @@ export async function resolveShortLink(shortUrl: string): Promise<{
     await response.body?.cancel()
     if (!response.ok) return null
 
-    const reviewId = parseReviewUrl(finalUrl)
-    if (reviewId) return { type: 'review', id: reviewId, url: finalUrl }
-
     const assetId = parseAssetUrl(finalUrl)
     if (assetId) return { type: 'asset', id: assetId, url: finalUrl }
+
+    const reviewId = parseReviewUrl(finalUrl)
+    if (reviewId) return { type: 'review', id: reviewId, url: finalUrl }
 
     const anyReviewMatch = finalUrl.match(/frame\.io.*?\/(?:reviews?|shares?)\/([a-f0-9-]+)/i)
     if (anyReviewMatch) return { type: 'review', id: anyReviewMatch[1], url: finalUrl }
@@ -321,4 +330,21 @@ export async function resolveShortLink(shortUrl: string): Promise<{
     console.error('[FrameIO] Short link resolution failed:', err?.message)
     return null
   }
+}
+
+/** The file a Frame.io link points to. A review link with several files gives its first video. */
+export async function resolveLinkedFile(text: string): Promise<FrameIoAsset> {
+  let link: { type: 'review' | 'asset' | 'short'; id: string; url: string } | null = detectFrameIoLink(text)
+  if (!link) {
+    throw new Error('Could not parse Frame.io URL. Expected a review, player, or short link.')
+  }
+  if (link.type === 'short') {
+    const shortUrl = link.url
+    link = await resolveShortLink(shortUrl)
+    if (!link) throw new Error(`Could not resolve short link: ${shortUrl}`)
+  }
+  if (link.type === 'asset') return getAsset(link.id)
+  const assets = await getReviewLinkAssets(link.id)
+  if (assets.length === 0) throw new Error('Review link has no assets.')
+  return assets.find((asset) => asset.type === 'file' || asset.duration) || assets[0]
 }

@@ -30,7 +30,8 @@ export type FrameioLookup =
   | { ok: false; error: string }
 
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
-const PROVIDER_ID = new RegExp(`(?:^|/project/)(${UUID})(?=$|[/?#])`, 'i')
+// Slack wraps links as <url> or <url|label>, so the id can end at > or |.
+const PROVIDER_ID = new RegExp(`(?:^|/project/)(${UUID})(?=$|[/?#>|])`, 'i')
 const PAGE_SIZE = 1000
 
 async function loadWorkspaceProjects(workspaceId: string): Promise<KitProjectRow[]> {
