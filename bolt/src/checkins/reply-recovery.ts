@@ -179,7 +179,7 @@ export function makeReplyRecoveryDeps(app: App): ReplyRecoveryDeps {
 
     async handleParsed(row, replyText, replyTs) {
       // A "yes" to another card, or to something else Kit asked, must not log these hours.
-      if (await answeredHoursCard({ app, channelId: row.dm_channel_id as string, messageTs: replyTs }) !== row.id) return false
+      if (await answeredHoursCard({ app, channelId: row.dm_channel_id as string, messageTs: replyTs, checkThread: row.dm_ts || undefined }) !== row.id) return false
       return handleParsedCheckinText({
         app,
         slackUserId: row.slack_user_id,

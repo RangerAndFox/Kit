@@ -15,6 +15,7 @@ vi.mock('../src/checkins/adhoc', () => ({ handleAdhocHoursEntry: adhoc }))
 
 import { handleConversationalMessage } from '../src/handlers/messages'
 import { answeredHoursCard } from '../src/checkins/hours-card'
+import { opensWithHours } from '../src/checkins/reply-intent'
 import { resetMemoryForTest } from '../src/llm/memory'
 
 const OPEN = { id: 'c1', status: 'sent', dm_channel_id: 'D1', check_in_date: '2027-01-04', candidate_projects: [{}, {}] }
@@ -146,7 +147,7 @@ describe('a typed yes', () => {
     expect(await asks([kitSaid('30.0'), card('40.0')])).toBe('c40.0')
     expect(await asks([card('40.0'), card('30.0')])).toBe('c40.0')
     expect(await asks([{ ts: '20.0', latest_reply: '45.0' }, card('40.0')])).toBe(null)
-    expect(await asks([{ ts: '20.0', latest_reply: '50.0' }, card('40.0')], [kitSaid('30.0')], '20.0')).toBe('c40.0')
+    expect(await asks([{ ts: '20.0', latest_reply: '50.0' }, card('40.0')], [kitSaid('30.0'), { ts: '35.0', text: '4h on Rayfin' }], '20.0')).toBe('c40.0')
     expect(await asks([{ ts: '20.0', latest_reply: '50.0' }, card('40.0')], [kitSaid('45.0')], '20.0')).toBe(null)
   })
   it('finds Kit’s question in a thread that was answered later', async () => {
@@ -154,9 +155,19 @@ describe('a typed yes', () => {
     expect(await asks([thread, card('40.0')], [kitSaid('45.0'), kitSaid('55.0')])).toBe(null)
     expect(await asks([thread, card('40.0')], [kitSaid('30.0'), kitSaid('55.0')])).toBe('c40.0')
   })
+  it('answers Kit’s question when the reply is right under it, even if a card came later', async () => {
+    const thread = { ts: '20.0', latest_reply: '50.0' }
+    const question = [{ ts: '20.0', text: '4h on Rayfin. is V3 up?' }, kitSaid('30.0', 'Found two. Want the latest?')]
+    expect(await asks([thread, card('40.0')], question, '20.0')).toBe(null)
+    expect(await asks([thread, card('40.0')], [...question, { ts: '50.0', text: 'no' }])).toBe(null)
+  })
   it('does not log hours when Slack can’t be read', async () => {
     const { app } = slack()
     app.client.conversations.history = vi.fn().mockRejectedValue(new Error('ratelimited')) as never
     expect(await answeredHoursCard({ app, channelId: 'D1', messageTs: '50.0' })).toBe(null)
+  })
+  it('keeps review notes that mention a duration on the Frame.io path', () => {
+    for (const note of ['notes on the 30 min cut https://f.io/abc', 'at 2 min the logo jumps', '2 min in, the logo jumps']) expect(opensWithHours(note)).toBe(false)
+    for (const hours of ['3h on https://f.io/abc', 'I worked 2.5 hours onboarding Sam', 'log 4h on Rayfin']) expect(opensWithHours(hours)).toBe(true)
   })
 })

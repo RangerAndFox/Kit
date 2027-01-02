@@ -15,6 +15,11 @@ export function hasCheckinReplyIntent(text: string, candidateCount: number): boo
   return looksLikeHoursIntent(text) || isExactCheckinReply(text, candidateCount)
 }
 
+/** "3h on …": opens with an amount in hours, so a link or the word onboarding is just what it was for. */
+export function opensWithHours(text: string): boolean {
+  return /^\s*(?:(?:i|log|logged|add|did|worked|spent)\s+){0,2}\d+(?:\.\d+)?\s*(?:h|hrs?|hours?)\b/i.test(text)
+}
+
 /** The whole message is a skip, or one number per suggested project. Anything else needs reading. */
 export function isExactCheckinReply(text: string, candidateCount: number): boolean {
   const reply = text.trim()

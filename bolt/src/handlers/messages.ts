@@ -46,7 +46,7 @@ import { conversationContextEnabled, couldBeForKit, isKit, isTypedMessage, loadC
 import { appendAssistantTurn, hasPendingClarification, hasPendingDeliverySpec } from '../llm/memory'
 import { confirmedChannelSpecs, specField } from './confirmed-specs'
 import { deliverySpecFollowup, isDeliverySpecQuestion } from '../llm/delivery-spec'
-import { hasCheckinReplyIntent, isExactCheckinReply, looksLikeHoursIntent } from '../checkins/reply-intent'
+import { hasCheckinReplyIntent, isExactCheckinReply, opensWithHours } from '../checkins/reply-intent'
 import { setThinking, clearThinking } from '../llm/status'
 import { stashIntake } from '../../../src/lib/storyboard/stash'
 import { projectNameFromFilename } from '../../../src/lib/storyboard/parser'
@@ -561,8 +561,8 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
   // pending onboarding flow or notes/hour parsers from an earlier turn.
   if (!followup && !guidanceQuestion && !deliverySpecInquiry) {
     // ── Fast path 1: Frame.io link ──────────────────────────
-    // Hours that mention a link or onboarding are still hours, so Kit reads those.
-    const mayReportHours = channelType === 'im' && looksLikeHoursIntent(messageText)
+    // "3h on <link>" is hours, so Kit reads it. Review notes that mention a duration are not.
+    const mayReportHours = channelType === 'im' && opensWithHours(messageText)
     if (!mayReportHours && messageHasFrameIoLink(messageText)) {
       console.log('[Bolt] Frame.io link detected')
       await handleFrameIoLink({

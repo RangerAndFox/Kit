@@ -26,19 +26,28 @@ export async function answeredHoursCard(opts: {
   app: App
   channelId: string
   messageTs: string
+  /** The thread the reply is in, when known. */
   threadTs?: string
+  /** A thread the reply may be in, when it isn't known. */
+  checkThread?: string
 }): Promise<string | null> {
-  const { app, channelId, messageTs, threadTs } = opts
+  const { app, channelId, messageTs, threadTs, checkThread } = opts
   const earlier = (ts?: string) => !!ts && Number(ts) < Number(messageTs)
   try {
     const history = await app.client.conversations.history({ channel: channelId, latest: messageTs, limit: 30 })
     const top = ((history.messages || []) as PostedMessage[]).filter((message) => earlier(message.ts))
     // A thread's latest_reply hides what came before it, so read any thread active since this message.
     const threads = new Set(top.filter((message) => message.latest_reply && !earlier(message.latest_reply)).map((message) => message.ts as string))
-    if (threadTs && threadTs !== messageTs) threads.add(threadTs)
-    const replies = await Promise.all([...threads].map((ts) =>
-      app.client.conversations.replies({ channel: channelId, ts, latest: messageTs, limit: 200 })))
-    const posts = [...top, ...replies.flatMap((page) => (page.messages || []) as PostedMessage[])]
+    for (const ts of [threadTs, checkThread]) if (ts && ts !== messageTs) threads.add(ts)
+    const replies = await Promise.all([...threads].map(async (ts) => {
+      const page = await app.client.conversations.replies({ channel: channelId, ts, latest: messageTs, inclusive: true, limit: 200 })
+      return { ts, messages: (page.messages || []) as PostedMessage[] }
+    }))
+    // In a thread, the reply answers the message right above it, even if a card was posted elsewhere since.
+    const own = replies.find(({ ts, messages }) => ts === threadTs || messages.some((message) => message.ts === messageTs))
+    const above = own?.messages.filter((message) => earlier(message.ts)).sort((a, b) => Number(b.ts) - Number(a.ts))[0]
+    if (above?.bot_id && !hoursCardId(above)) return null
+    const posts = [...top, ...replies.flatMap(({ messages }) => messages)]
       .filter((message) => message.bot_id && earlier(message.ts))
       .sort((a, b) => Number(b.ts) - Number(a.ts))
     const card = posts[0] && hoursCardId(posts[0])
