@@ -28,8 +28,27 @@ describe('comments from a Frame.io link', () => {
     const file = '11111111-2222-3333-4444-555555555555'
     assert.equal(detectFrameIoLink(`<https://next.frame.io/project/aaaa-1/view/${file}>`)?.id, file)
     assert.equal(detectFrameIoLink(`https://next.frame.io/share/${file}/`)?.type, 'review')
+    const inShare = `https://next.frame.io/share/aaaa-1/view/${file}`
+    assert.deepEqual(detectFrameIoLink(inShare), { type: 'asset', id: file, url: inShare })
     // A whole project is not a file, so it is looked up as a project instead.
     assert.equal(detectFrameIoLink('https://next.frame.io/project/aaaa-1'), null)
+  })
+  it('opens the project in a whole-project link, as Slack sends it', async () => {
+    process.env.FRAMEIO_ACCOUNT_ID = 'ACC'
+    process.env.FRAMEIO_TOKEN = 'test'
+    process.env.FRAMEIO_WORKSPACE_ID = 'WS'
+    const id = '11111111-2222-3333-4444-555555555555'
+    const paths: string[] = []
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      paths.push(new URL(String(input)).pathname)
+      return Response.json({ data: [] })
+    }) as typeof fetch
+    for (const link of [`<https://next.frame.io/project/${id}>`, `<https://next.frame.io/project/${id}|the project>`]) {
+      paths.length = 0
+      const result = await frameioAgent.handler('get_comments', { link, workspaceId: 'W' })
+      assert.doesNotMatch(result.error || '', /No project matches/)
+      assert.ok(paths.some((path) => path.includes(`/projects/${id}`)), `${result.error} ${paths}`)
+    }
   })
   it('says so when the link can’t be read', async () => {
     const result = await frameioAgent.handler('get_comments', { link: 'https://example.com/a' })
