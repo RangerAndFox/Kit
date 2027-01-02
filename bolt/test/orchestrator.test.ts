@@ -213,6 +213,8 @@ describe('runOrchestrator', () => {
     ['toggle off the auto upload for 2628_Crunchyroll_Rainforest', '2628_Crunchyroll_Rainforest', '2628'],
     ['turn off uploads for #2628', '#2628', '2628'],
     ['turn off uploads for <#C0123ABCD|retail>', '<#C0123ABCD|retail>', 'C0123ABCD'],
+    ['turn off uploads for <#C0123ABCD|proj-2600>', '#proj-2600', 'C0123ABCD'],
+    ['turn off uploads for <#C0123ABCD|nike-summer>', 'nike-summer', 'C0123ABCD'],
     ['turn off uploads here', '', undefined],
   ])('reads the project however it is written: %s', async (message, written, project) => {
     const frameioUploads = vi.fn().mockResolvedValue('Off.')

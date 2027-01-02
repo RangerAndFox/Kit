@@ -13,6 +13,7 @@
 
 import { z } from 'zod'
 import { anthropic, ORCHESTRATOR_MODEL } from '../llm/client'
+import { projectCodeMatches } from '../../../src/lib/project-control/project-identity'
 import { createAdminClient } from '../../../src/lib/supabase/admin'
 import {
   getProjectSettings,
@@ -80,17 +81,22 @@ export async function readUploadsRequest(message: string): Promise<FrameioUpload
   const read = readSchema.safeParse(json)
   if (!read.success || read.data.action === 'none') return null
 
-  const named = projectRefs(read.data.project)[0]
-  const written = projectRefs(message)
+  const project = read.data.project.trim()
   // Any project they wrote is binding. It is never dropped in favour of this
   // channel's, and a name Kit can't turn into a number is a reason to ask.
-  if (!named) return read.data.project.trim() || written.length ? null : { action: read.data.action }
-  return written.includes(named) ? { action: read.data.action, project: named } : null
+  const written = projectRefs(message)
+  if (!project) return written.length ? null : { action: read.data.action }
+  const bare = (text = '') => text.replace(/^<?#|>$/g, '').split('|')[0].toLowerCase()
+  const channel = [...message.matchAll(CHANNEL_LINK_RE)].find(([, id, label]) => [id, label].some((name) => name && bare(name) === bare(project)))
+  const named = channel?.[1] ?? projectRefs(project)[0]
+  return named && written.includes(named) ? { action: read.data.action, project: named } : null
 }
+
+const CHANNEL_LINK_RE = /<#(C[A-Z0-9]+)(?:\|([^>]*))?>/g
 
 /** Channel ids and studio project numbers ("2651", "2612B") in the text. */
 function projectRefs(text: string): string[] {
-  const channels = [...text.matchAll(/<#(C[A-Z0-9]+)(?:\|[^>]*)?>/g)].map((match) => match[1])
+  const channels = [...text.matchAll(CHANNEL_LINK_RE)].map((match) => match[1])
   const numbers = [...text.replace(/<[^>]*>/g, ' ').matchAll(/(?<![A-Za-z0-9])\d{4,5}[A-Za-z]?(?![A-Za-z0-9])/g)].map((match) => match[0].toUpperCase())
   return [...channels, ...numbers]
 }
@@ -119,12 +125,12 @@ async function resolveToggleProject(
     return data || null
   }
 
-  // Codes look like "2651", "2612B" or "2651-retail". Anything but one match changes nothing.
+  // Anything but one project with exactly this number changes nothing.
   const byNumber = async (num: string) => {
     let q = sb.from('projects').select('id, name, project_code')
     if (workspaceId) q = q.eq('workspace_id', workspaceId)
     const { data } = await q.ilike('project_code', `${num}%`).limit(50)
-    const matches = (data || []).filter((row) => String(row.project_code).toUpperCase().split('-')[0] === num.toUpperCase())
+    const matches = (data || []).filter((row) => projectCodeMatches(row.project_code, num))
     return matches.length === 1 ? matches[0] : null
   }
 

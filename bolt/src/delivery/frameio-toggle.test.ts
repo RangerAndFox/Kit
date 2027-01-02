@@ -51,7 +51,7 @@ describe('frameioUploads', () => {
   })
 
   it.each([['2612', 'plain'], ['2612B', 'letter']])('matches the exact project number %s', async (project, id) => {
-    rows.value.push({ id: 'letter', name: 'B', project_code: '2612B-retail', slack_channel_id: 'C1' }, { id: 'plain', name: 'A', project_code: '2612', slack_channel_id: 'C2' })
+    rows.value.push({ id: 'letter', name: 'B', project_code: '2612B_retail', slack_channel_id: 'C1' }, { id: 'plain', name: 'A', project_code: '2612', slack_channel_id: 'C2' })
     await frameioUploads({ action: 'off', project }, as('producer'))
     expect(setEnabled).toHaveBeenCalledWith(id, false, 'U1')
   })
