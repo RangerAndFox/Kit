@@ -126,10 +126,10 @@ export function parseConfirmDecision(text: string): 'confirm' | 'redo' | null {
  * capped at the same 14-day window enforced by the confirm handler, so a
  * targeted partial retry remains confirmable without resurrecting stale hours.
  */
-export async function findParsedCheckin(slackUserId: string): Promise<OpenCheckin | null> {
+export async function findParsedCheckin(slackUserId: string, checkinId?: string): Promise<OpenCheckin | null> {
   const actionableSince = checkinDateMinusDays(14)
   const sb = createAdminClient()
-  const { data, error } = await sb
+  let query = sb
     .from('daily_hours_checkins')
     .select(
       'id, staff_id, slack_user_id, check_in_date, status, dm_channel_id, dm_ts, candidate_projects',
@@ -137,6 +137,8 @@ export async function findParsedCheckin(slackUserId: string): Promise<OpenChecki
     .eq('slack_user_id', slackUserId)
     .eq('status', 'parsed')
     .gte('check_in_date', actionableSince)
+  if (checkinId) query = query.eq('id', checkinId)
+  const { data, error } = await query
     .order('check_in_date', { ascending: false })
     .limit(1)
   if (error) {
@@ -159,13 +161,13 @@ export async function handleParsedCheckinText(opts: {
   replyText: string
   /** Channel where the typed decision arrived; defaults to the Assistant DM. */
   responseChannelId?: string
-  /** Recovery must not redirect an old yes/redo to a different pending card. */
+  /** The card being answered. A yes/redo must never reach a different pending card. */
   expectedCheckinId?: string
 }): Promise<boolean> {
   const decision = parseConfirmDecision(opts.replyText)
   if (!decision) return false
-  const parsedRow = await findParsedCheckin(opts.slackUserId)
-  if (opts.expectedCheckinId && parsedRow?.id !== opts.expectedCheckinId) return false
+  const parsedRow = await findParsedCheckin(opts.slackUserId, opts.expectedCheckinId)
+  if (opts.expectedCheckinId && !parsedRow) return false
   console.log(
     `[checkin-confirm] decision=${decision}, found=${!!parsedRow}`,
   )
@@ -442,6 +444,20 @@ export function buildConfirmBlocks(opts: {
 }
 
 /**
+ * Kit answered this message as conversation, so the recovery poll must not
+ * read it later as hours. Claims only this message: the check-in stays open and
+ * an earlier reply Kit missed can still be recovered.
+ */
+export async function passOverCheckinReply(open: OpenCheckin, messageTs: string): Promise<void> {
+  if (!open.dm_channel_id) return
+  const { error } = await createAdminClient().from('checkin_reply_claims').upsert(
+    { staff_id: open.staff_id, channel_id: open.dm_channel_id, reply_ts: messageTs, checkin_id: open.id },
+    { onConflict: 'staff_id,channel_id,reply_ts', ignoreDuplicates: true },
+  )
+  if (error) console.warn(`[checkin-reply] could not pass over ${open.id}: ${error.message}`)
+}
+
+/**
  * Handle a DM reply when an open check-in exists.
  * Returns true if the message was handled (caller should NOT route to orchestrator).
  *
@@ -457,10 +473,12 @@ export async function handleCheckinReply(opts: {
   replyText: string
   replyTs: string
   replyTimestamps?: string[]
+  /** Kit read the conversation and replyText is its summary of the hours reported. */
+  readByKit?: boolean
 }): Promise<boolean> {
   const { app, open, replyText, replyTs } = opts
   if (!open.dm_channel_id) return false
-  if (!hasCheckinReplyIntent(replyText, open.candidate_projects?.length ?? 0)) return false
+  if (!opts.readByKit && !hasCheckinReplyIntent(replyText, open.candidate_projects?.length ?? 0)) return false
   const sb = createAdminClient()
 
   // Claim the row (compare-and-set on the open statuses) so two rapid
@@ -487,7 +505,7 @@ export async function handleCheckinReply(opts: {
       .eq('status', 'replied')
 
   // Only explicit intent can skip a check-in. The model cannot set this status.
-  if (isExplicitCheckinSkip(replyText)) {
+  if (!opts.readByKit && isExplicitCheckinSkip(replyText)) {
     const { data: skipped, error: skipError } = await sb
       .from('daily_hours_checkins')
       .update({ status: 'skipped', updated_at: new Date().toISOString() })

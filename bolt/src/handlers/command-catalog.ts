@@ -57,21 +57,22 @@ export function parseFastCommand(text: string): KitCommandRequest | null {
   if (/^(?:don't|do not|not|never|if|when|how|tell me how)\b/i.test(value) || /^[>"`]/.test(value)) return null
   const refresh = value.match(/^(?:\/kit\s+)?(?:refresh|sync|synchronize)(?:\s+(?:this|the))?(?:\s+project)?(?:\s+(\d{3,4}[a-z]?(?:[-_][a-z0-9_-]+)?))?(?:\s+now)?$/i)
   if (refresh) return { command: 'refresh', args: refresh[1] || '' }
-  const literal = value.match(/^(?:\/kit\s+)?(dashboard|newproject|update|archive|delete|onboard|offboard|status|pilot|deliver|profiles|workers|render|access|celebrate|birthday|brain|role|sync-staff|sync-projects|backfill-time|meme|note|help|storyboard)\b(?:\s+([\s\S]*))?$/i)
-  // Exact command names and their arguments can be typed without a slash.
+  let literal = value.match(/^(?:\/kit\s+)?(dashboard|newproject|update|archive|delete|onboard|offboard|status|pilot|deliver|profiles|workers|render|access|celebrate|birthday|brain|role|sync-staff|sync-projects|backfill-time|meme|note|help|storyboard)\b(?:\s+([\s\S]*))?$/i)
+  // Without /kit, a command name only counts alone: "help me find the hero file" is a question.
+  if (literal?.[2] && !/^\/kit\s/i.test(value)) literal = null
   if (literal && !/^(?:update|archive|delete|onboard|status|note|role|render|deliver|celebrate|birthday)$/i.test(literal[1])) return { command: literal[1].toLowerCase() as KitCommandName, args: literal[2] || '' }
   const aliases: [RegExp, KitCommandName, string?][] = [
     [/^(?:offboard|remove)(?: a| an| the)* (?:freelancer|artist|contractor)(?:\s+(.+))?$/i, 'offboard'],
-    [/^remove\s+(.+?\s+from\s+(?:the\s+)?project\s+.+)$/i, 'offboard'],
+    [/^remove\s+(<@[^>]+>\s+from\s+(?:the\s+)?project\s+.+)$/i, 'offboard'],
     [/^(?:show|open|pull up)(?: me)?(?: the| my| kit)? (?:dashboard|control center)$/i, 'dashboard'],
     [/^(?:help|what can you do|show(?: me)?(?: the)? (?:commands|help)|list(?: the)? commands)$/i, 'help'],
-    [/^(?:update|edit|change)(?: the)? project(?:\s+(.+))?$/i, 'update'],
-    [/^(?:archive|publish|prepare)(?: the)? project(?:\s+(.+))?$/i, 'archive'],
-    [/^(?:delete|remove)(?: the)? project(?:\s+.+)?$/i, 'delete', 'project'],
+    [/^(?:update|edit|change)(?: the)? project(?:\s+(#?\d{3,}\S*))?$/i, 'update'],
+    [/^(?:archive|publish|prepare)(?: the)? project(?:\s+(#?\d{3,}\S*))?$/i, 'archive'],
+    [/^(?:delete|remove)(?: the)? project(?:\s+#?\d{3,}\S*)?$/i, 'delete', 'project'],
     [/^(?:onboard|add|invite)(?: a| an| the| new)* (?:freelancer|artist|contractor)(?:\s+(.+))?$/i, 'onboard'],
-    [/^(?:add|invite|assign)\s+(.+?\s+to\s+(?:(?:the\s+)?project\s+.+|\d{4}[A-Za-z]?(?:[-_\s].*)?))$/i, 'onboard'],
+    [/^(?:add|invite|assign)\s+(<@[^>]+>\s+to\s+(?:(?:the\s+)?project\s+.+|\d{4}[A-Za-z]?(?:[-_\s].*)?))$/i, 'onboard'],
     [/^(?:show|check|get)(?: me)?(?: the)? (?:status|health)(?: of| for)?(?: project)?\s+(.+)$/i, 'status'],
-    [/^status\s+(.+)$/i, 'status'],
+    [/^status\s+(#?\d{3,}\S*)$/i, 'status'],
     [/^(?:make|create|start)(?: a| the| new)* storyboard$/i, 'storyboard'],
     [/^resume(?: the)? storyboard(?: job)?\s+(.+)$/i, 'storyboard', 'resume $1'],
     [/^(?:show|check)(?: me)?(?: the)? (?:delivery|transcode) (?:queue|status|jobs)$/i, 'deliver', 'status'],
@@ -88,7 +89,6 @@ export function parseFastCommand(text: string): KitCommandRequest | null {
     [/^(?:preview|sync|synchronize)(?: the)? projects(?: from harvest)?$/i, 'sync-projects'],
     [/^(?:preview|backfill)(?: the| missing| old)* (?:time|hours|time logs)$/i, 'backfill-time'],
     [/^(?:post|make|send|create)(?: me| a| the)* (?:timesheet |weekly )?meme$/i, 'meme'],
-    [/^celebrate\s+(.+)$/i, 'celebrate'],
     [/^(?:set|save)(?: the)? birthday(?: for)?\s+(.+)$/i, 'birthday'],
   ]
   for (const [pattern, command, args] of aliases) {
@@ -107,6 +107,8 @@ export function parseFastCommand(text: string): KitCommandRequest | null {
 export function isCommandRequest(text: string): boolean {
   if (parseFastCommand(text)) return true
   const value = normalizeCommandRequest(text)
+  // "status of the 30 min render" opens nothing, but it isn't hours either.
+  if (/^(?:status|deliver|celebrate|render)\s/i.test(value)) return true
   return /^(?:show|open|list|check|create|make|start|update|edit|archive|delete|onboard|offboard|add|assign|invite|sync|preview|run|set|give|convert|render|resume|save)\b/i.test(value)
     && /\b(?:project|dashboard|profile|worker|render|caption|srt|brain|role|freelancer|artist|staff|meme|birthday|pilot|storyboard|note|accessibility)\b/i.test(value)
 }

@@ -5,7 +5,7 @@ const { db, resolveUser, findCheckin, parseCheckin, confirmCheckin, onboard, new
 }))
 vi.mock('../../src/lib/supabase/admin', () => ({ createAdminClient: db }))
 vi.mock('../../src/lib/inngest/access-control', () => ({ resolveUserContext: resolveUser }))
-vi.mock('../src/checkins/reply', () => ({ findOpenCheckin: findCheckin, handleCheckinReply: parseCheckin, handleParsedCheckinText: confirmCheckin }))
+vi.mock('../src/checkins/reply', async () => ({ ...await vi.importActual('../src/checkins/reply'), findOpenCheckin: findCheckin, handleCheckinReply: parseCheckin, handleParsedCheckinText: confirmCheckin }))
 vi.mock('../src/onboarding/keyword', () => ({ isOnboardTrigger: () => true, handleOnboardKeyword: onboard }))
 vi.mock('../src/onboarding/state', () => ({ getPendingOnboarding: () => ({ pending: true }) }))
 vi.mock('../src/handlers/newproject-intake', async () => ({ ...await vi.importActual('../src/handlers/newproject-intake'), sendNewProjectIntake: newProject }))
@@ -13,7 +13,7 @@ vi.mock('../src/roles/handler', () => ({ handleRoleMessage: role }))
 vi.mock('../src/delivery/frameio-toggle', async () => ({ ...await vi.importActual('../src/delivery/frameio-toggle'), frameioUploads: toggle }))
 vi.mock('../src/notes/handler', () => ({ handleNoteMessage: note }))
 vi.mock('../../src/lib/frameio/slack-handler', () => ({ messageHasFrameIoLink: () => true, handleFrameIoLink: frame }))
-vi.mock('../src/checkins/adhoc', () => ({ looksLikeHoursIntent: () => true, handleAdhocHoursEntry: adhoc }))
+vi.mock('../src/checkins/adhoc', () => ({ handleAdhocHoursEntry: adhoc }))
 import { handleConversationalMessage, handleDmShortcut } from '../src/handlers/messages'
 import { pendingGuidance, rememberGuidanceClarification } from '../src/handlers/guidance-followup'
 import { resetMemoryForTest } from '../src/llm/memory'

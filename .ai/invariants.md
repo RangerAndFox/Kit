@@ -53,7 +53,10 @@ mechanism in code before assuming full compliance.
    staff/channel/message even after Redo changes the reply cursor. Recovery
    stops flat replies at the next prompt (including logged prompts); reminders
    and confirmation recheck ownership. This does not equate separate work
-   sessions merely because their dates or hours match. *(SQL + Bolt tested.)*
+   sessions merely because their dates or hours match.
+   Conversation never writes hours to Harvest directly: the person confirms a
+   card first, and a typed "yes" counts only when that card is the last thing
+   Kit said. *(SQL + Bolt tested.)*
 9. **Provisioning and notifications are idempotent.** Re-running project
    provisioning or re-firing a notification must not create duplicates.
    Externally triggered work and notifications must have explicit *persisted*

@@ -145,7 +145,7 @@ describe('canonical project intake', () => {
     const shared = messages.slice(messages.indexOf('export async function handleConversationalMessage'))
     expect(shared.indexOf('await sendNewProjectIntake')).toBeLessThan(shared.indexOf('await findOpenCheckin'))
     expect(messages).not.toContain("channelType === 'im' || assistantThreadTs")
-    expect(messages).toContain("if (channelType === 'im' && looksLikeHoursIntent(messageText))")
+    expect(messages).toContain("logHours: channelType !== 'im' ? undefined")
   })
   it('uses private routing for slash commands, old cards and modal submissions', () => {
     const commands = readFileSync(join(__dirname, '../src/handlers/commands.ts'), 'utf8')

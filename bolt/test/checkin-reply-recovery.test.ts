@@ -127,7 +127,7 @@ describe('missed hours reply recovery', () => {
     const result = await recoverMissedCheckinReplies({} as any, deps)
     expect(result).toEqual({ scanned: 1, recovered: 1, ignored: 0, failed: 0 })
     expect(handle).not.toHaveBeenCalled()
-    expect(handleParsed).toHaveBeenCalledWith(parsed, 'yes')
+    expect(handleParsed).toHaveBeenCalledWith(parsed, 'yes', '1002.000001')
   })
 
   it('does not treat an hours message as confirmation after the row is parsed', async () => {

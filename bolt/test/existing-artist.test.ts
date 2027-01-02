@@ -35,7 +35,7 @@ describe('existing artist project access', () => {
     c.users.info.mockRejectedValue(new Error('missing_scope'))
     expect(await resolveExistingArtist(c as unknown as WebClient, '<@U123ABC>', null, null)).toEqual({ kind: 'unavailable' })
   })
-  it.each(['add <@U123ABC> to 2636-microsoft-ccai', 'add Rachel to project 2642', 'assign Rachel to project 2636'])('routes %s to onboarding rather than role changes', text => {
+  it.each(['add <@U123ABC> to 2636-microsoft-ccai', 'assign <@U123ABC> to project 2636'])('routes %s to onboarding rather than role changes', text => {
     expect(parseFastCommand(text)?.command).toBe('onboard')
   })
   it('keeps role changes admin-only, while allowing producers to add artists', () => {

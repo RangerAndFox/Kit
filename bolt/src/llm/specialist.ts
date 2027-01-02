@@ -24,7 +24,7 @@ import { STUDIO_KNOWLEDGE_SYSTEM_PROMPT } from './prompts/studio-knowledge-syste
 import { DELIVERY_SYSTEM_PROMPT } from './prompts/delivery-system'
 import { BRAIN_SYSTEM_PROMPT } from './prompts/brain-system'
 import { currentDateLine } from './date-context'
-import { isLegacyProjectProvision, PROJECT_INTAKE_REQUIRED } from './project-provisioning-policy'
+import { HOURS_CARD_REQUIRED, isLegacyProjectProvision, isUnconfirmedHours, PROJECT_INTAKE_REQUIRED } from './project-provisioning-policy'
 
 const SYSTEM_PROMPTS: Record<string, string> = {
   harvest: HARVEST_SYSTEM_PROMPT,
@@ -171,6 +171,8 @@ export async function runSpecialist(
           if (isLegacyProjectProvision(agentId, action)) {
             // Enforce even for a stale model response / authorized admin DM.
             result = { success: false, error: PROJECT_INTAKE_REQUIRED }
+          } else if (isUnconfirmedHours(agentId, action)) {
+            result = { success: false, error: HOURS_CARD_REQUIRED }
           } else if (capability?.mutates && context.isDirectMessage !== true) {
             result = {
               success: false,
