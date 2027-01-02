@@ -126,10 +126,10 @@ export function parseConfirmDecision(text: string): 'confirm' | 'redo' | null {
  * capped at the same 14-day window enforced by the confirm handler, so a
  * targeted partial retry remains confirmable without resurrecting stale hours.
  */
-export async function findParsedCheckin(slackUserId: string): Promise<OpenCheckin | null> {
+export async function findParsedCheckin(slackUserId: string, checkinId?: string): Promise<OpenCheckin | null> {
   const actionableSince = checkinDateMinusDays(14)
   const sb = createAdminClient()
-  const { data, error } = await sb
+  let query = sb
     .from('daily_hours_checkins')
     .select(
       'id, staff_id, slack_user_id, check_in_date, status, dm_channel_id, dm_ts, candidate_projects',
@@ -137,6 +137,8 @@ export async function findParsedCheckin(slackUserId: string): Promise<OpenChecki
     .eq('slack_user_id', slackUserId)
     .eq('status', 'parsed')
     .gte('check_in_date', actionableSince)
+  if (checkinId) query = query.eq('id', checkinId)
+  const { data, error } = await query
     .order('check_in_date', { ascending: false })
     .limit(1)
   if (error) {
@@ -159,13 +161,13 @@ export async function handleParsedCheckinText(opts: {
   replyText: string
   /** Channel where the typed decision arrived; defaults to the Assistant DM. */
   responseChannelId?: string
-  /** Recovery must not redirect an old yes/redo to a different pending card. */
+  /** The card being answered. A yes/redo must never reach a different pending card. */
   expectedCheckinId?: string
 }): Promise<boolean> {
   const decision = parseConfirmDecision(opts.replyText)
   if (!decision) return false
-  const parsedRow = await findParsedCheckin(opts.slackUserId)
-  if (opts.expectedCheckinId && parsedRow?.id !== opts.expectedCheckinId) return false
+  const parsedRow = await findParsedCheckin(opts.slackUserId, opts.expectedCheckinId)
+  if (opts.expectedCheckinId && !parsedRow) return false
   console.log(
     `[checkin-confirm] decision=${decision}, found=${!!parsedRow}`,
   )

@@ -20,7 +20,7 @@ import type { App } from '@slack/bolt'
 import { createAdminClient } from '../../../src/lib/supabase/admin'
 import { hasCheckinReplyIntent } from './reply-intent'
 import { checkinDateMinusDays } from './date'
-import { answersHoursCard } from './hours-card'
+import { answeredHoursCard } from './hours-card'
 import { extractReplyBurst, type SlackMessageLike } from './recovery'
 import { handleCheckinReply, handleParsedCheckinText, parseConfirmDecision } from './reply'
 
@@ -178,8 +178,8 @@ export function makeReplyRecoveryDeps(app: App): ReplyRecoveryDeps {
     },
 
     async handleParsed(row, replyText, replyTs) {
-      // A "yes" to something else Kit asked must not log these hours.
-      if (!await answersHoursCard({ app, channelId: row.dm_channel_id as string, messageTs: replyTs })) return false
+      // A "yes" to another card, or to something else Kit asked, must not log these hours.
+      if (await answeredHoursCard({ app, channelId: row.dm_channel_id as string, messageTs: replyTs }) !== row.id) return false
       return handleParsedCheckinText({
         app,
         slackUserId: row.slack_user_id,

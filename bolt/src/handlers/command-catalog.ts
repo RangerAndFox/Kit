@@ -107,6 +107,8 @@ export function parseFastCommand(text: string): KitCommandRequest | null {
 export function isCommandRequest(text: string): boolean {
   if (parseFastCommand(text)) return true
   const value = normalizeCommandRequest(text)
+  // "status of the 30 min render" opens nothing, but it isn't hours either.
+  if (/^(?:status|deliver|celebrate|render)\s/i.test(value)) return true
   return /^(?:show|open|list|check|create|make|start|update|edit|archive|delete|onboard|offboard|add|assign|invite|sync|preview|run|set|give|convert|render|resume|save)\b/i.test(value)
     && /\b(?:project|dashboard|profile|worker|render|caption|srt|brain|role|freelancer|artist|staff|meme|birthday|pilot|storyboard|note|accessibility)\b/i.test(value)
 }

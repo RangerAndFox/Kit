@@ -14,12 +14,12 @@ vi.mock('../src/checkins/reply', async () => ({
 vi.mock('../src/checkins/adhoc', () => ({ handleAdhocHoursEntry: adhoc }))
 
 import { handleConversationalMessage } from '../src/handlers/messages'
-import { answersHoursCard } from '../src/checkins/hours-card'
+import { answeredHoursCard } from '../src/checkins/hours-card'
 import { resetMemoryForTest } from '../src/llm/memory'
 
 const OPEN = { id: 'c1', status: 'sent', dm_channel_id: 'D1', check_in_date: '2027-01-04', candidate_projects: [{}, {}] }
 type Post = { ts: string; bot_id?: string; text?: string; latest_reply?: string; thread_ts?: string; blocks?: unknown[] }
-const card = (ts: string): Post => ({ ts, bot_id: 'BKIT', text: 'Confirm hours', blocks: [{ type: 'actions', elements: [{ action_id: 'checkin_confirm' }] }] })
+const card = (ts: string): Post => ({ ts, bot_id: 'BKIT', text: 'Confirm hours', blocks: [{ type: 'actions', elements: [{ action_id: 'checkin_confirm', value: `c${ts}` }] }] })
 const kitSaid = (ts: string, text = 'Want me to check Frame.io?'): Post => ({ ts, bot_id: 'BKIT', text })
 
 function slack(history: Post[] = [], replies: Post[] = []) {
@@ -140,17 +140,23 @@ describe('a typed yes', () => {
     expect(postMessage.mock.calls[0][0].text).toBe('V3 is the newest.')
   })
   const asks = (history: Post[], replies: Post[] = [], threadTs?: string) =>
-    answersHoursCard({ app: slack(history, replies).app, channelId: 'D1', messageTs: '50.0', threadTs })
-  it('knows which message it answers', async () => {
-    expect(await asks([])).toBe(false)
-    expect(await asks([kitSaid('30.0'), card('40.0')])).toBe(true)
-    expect(await asks([{ ts: '20.0', latest_reply: '45.0' }, card('40.0')])).toBe(false)
-    expect(await asks([{ ts: '20.0', latest_reply: '50.0' }, card('40.0')], [kitSaid('30.0')], '20.0')).toBe(true)
-    expect(await asks([{ ts: '20.0', latest_reply: '50.0' }, card('40.0')], [kitSaid('45.0')], '20.0')).toBe(false)
+    answeredHoursCard({ app: slack(history, replies).app, channelId: 'D1', messageTs: '50.0', threadTs })
+  it('knows which card it answers', async () => {
+    expect(await asks([])).toBe(null)
+    expect(await asks([kitSaid('30.0'), card('40.0')])).toBe('c40.0')
+    expect(await asks([card('40.0'), card('30.0')])).toBe('c40.0')
+    expect(await asks([{ ts: '20.0', latest_reply: '45.0' }, card('40.0')])).toBe(null)
+    expect(await asks([{ ts: '20.0', latest_reply: '50.0' }, card('40.0')], [kitSaid('30.0')], '20.0')).toBe('c40.0')
+    expect(await asks([{ ts: '20.0', latest_reply: '50.0' }, card('40.0')], [kitSaid('45.0')], '20.0')).toBe(null)
+  })
+  it('finds Kit’s question in a thread that was answered later', async () => {
+    const thread = { ts: '20.0', latest_reply: '55.0' }
+    expect(await asks([thread, card('40.0')], [kitSaid('45.0'), kitSaid('55.0')])).toBe(null)
+    expect(await asks([thread, card('40.0')], [kitSaid('30.0'), kitSaid('55.0')])).toBe('c40.0')
   })
   it('does not log hours when Slack can’t be read', async () => {
     const { app } = slack()
     app.client.conversations.history = vi.fn().mockRejectedValue(new Error('ratelimited')) as never
-    expect(await answersHoursCard({ app, channelId: 'D1', messageTs: '50.0' })).toBe(false)
+    expect(await answeredHoursCard({ app, channelId: 'D1', messageTs: '50.0' })).toBe(null)
   })
 })

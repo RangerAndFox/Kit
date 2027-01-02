@@ -79,4 +79,10 @@ describe('all-command natural language catalog', () => {
   it.each([{ command: 'shell', args: 'rm -rf /' }, { command: 'help', args: '', user_id: 'U_OTHER' }, { command: 'help', args: 'x'.repeat(1601) }])('rejects model-supplied execution authority and malformed inputs', input => {
     expect(commandRequestSchema.safeParse(input).success).toBe(false)
   })
+  it('leaves command-led messages with a duration out of hours parsing', () => {
+    for (const message of ['status of the 30 min render', 'deliver the 30 min cut', 'celebrate the team for the 48 hour turnaround']) {
+      expect(parseFastCommand(message)).toBe(null)
+      expect(isCommandRequest(message)).toBe(true)
+    }
+  })
 })

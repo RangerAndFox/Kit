@@ -28,7 +28,7 @@ import { guardSharedSlackReply } from '../../../src/lib/privacy/shared-surface'
 import { resolveUserContext } from '../../../src/lib/inngest/access-control'
 import { messageHasFrameIoLink, handleFrameIoLink } from '../../../src/lib/frameio/slack-handler'
 import { handleAdhocHoursEntry } from '../checkins/adhoc'
-import { answersHoursCard } from '../checkins/hours-card'
+import { answeredHoursCard } from '../checkins/hours-card'
 import { ASK_FOR_HOURS, HOURS_NOT_SAVED } from '../checkins/log-hours-tool'
 import { handleOnboardKeyword, isOnboardTrigger } from '../onboarding/keyword'
 import { getPendingOnboarding } from '../onboarding/state'
@@ -529,9 +529,10 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
     if (openCheckin && isExactCheckinReply(messageText, openCheckin.candidate_projects?.length ?? 0)) {
       if (await handleCheckinReply({ app, open: openCheckin, replyText: messageText, replyTs: messageTs })) return
     }
-    if (parseConfirmDecision(messageText) && await answersHoursCard({ app, channelId, messageTs, threadTs: replyThreadTs })) {
-      if (await handleParsedCheckinText({ app, slackUserId: userId, replyText: messageText, responseChannelId: channelId })) return
-    }
+    const answeredCard = parseConfirmDecision(messageText) && await answeredHoursCard({ app, channelId, messageTs, threadTs: replyThreadTs })
+    if (answeredCard && await handleParsedCheckinText({
+      app, slackUserId: userId, replyText: messageText, responseChannelId: channelId, expectedCheckinId: answeredCard,
+    })) return
   }
 
   // Resolve workspace + user context. Workspace id and the user's email are
