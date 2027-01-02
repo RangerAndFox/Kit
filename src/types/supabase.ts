@@ -14,6 +14,45 @@ export type Database = {
   }
   public: {
     Tables: {
+      checkin_reply_claims: {
+        Row: {
+          channel_id: string
+          checkin_id: string
+          claimed_at: string
+          reply_ts: string
+          staff_id: string
+        }
+        Insert: {
+          channel_id: string
+          checkin_id: string
+          claimed_at?: string
+          reply_ts: string
+          staff_id: string
+        }
+        Update: {
+          channel_id?: string
+          checkin_id?: string
+          claimed_at?: string
+          reply_ts?: string
+          staff_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "checkin_reply_claims_checkin_id_fkey"
+            columns: ["checkin_id"]
+            isOneToOne: false
+            referencedRelation: "daily_hours_checkins"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "checkin_reply_claims_staff_id_fkey"
+            columns: ["staff_id"]
+            isOneToOne: false
+            referencedRelation: "staff"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       frame_upload_approvals: {
         Row: import('../lib/delivery/upload-approval').UploadApproval
         Insert: Partial<import('../lib/delivery/upload-approval').UploadApproval> & {

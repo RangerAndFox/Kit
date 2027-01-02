@@ -443,21 +443,16 @@ export function buildConfirmBlocks(opts: {
 
 /**
  * Kit answered this message as conversation, so the recovery poll must not
- * read it later as hours. Moves the check-in's cursor past it and leaves it open.
+ * read it later as hours. Claims only this message: the check-in stays open and
+ * an earlier reply Kit missed can still be recovered.
  */
 export async function passOverCheckinReply(open: OpenCheckin, messageTs: string): Promise<void> {
-  const sb = createAdminClient()
-  const { data: claimed, error } = await sb.rpc('claim_checkin_reply', {
-    p_checkin_id: open.id,
-    p_reply_timestamps: [messageTs],
-  })
+  if (!open.dm_channel_id) return
+  const { error } = await createAdminClient().from('checkin_reply_claims').upsert(
+    { staff_id: open.staff_id, channel_id: open.dm_channel_id, reply_ts: messageTs, checkin_id: open.id },
+    { onConflict: 'staff_id,channel_id,reply_ts', ignoreDuplicates: true },
+  )
   if (error) console.warn(`[checkin-reply] could not pass over ${open.id}: ${error.message}`)
-  if (!claimed) return
-  await sb
-    .from('daily_hours_checkins')
-    .update({ status: 'sent', updated_at: new Date().toISOString() })
-    .eq('id', open.id)
-    .eq('status', 'replied')
 }
 
 /**

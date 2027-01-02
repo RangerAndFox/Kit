@@ -86,6 +86,22 @@ describe('Kit decides whether a DM reports hours', () => {
     await say(app, '4h on Rayfin. is V3 up?')
     expect(adhoc).toHaveBeenCalledOnce()
     expect(postMessage.mock.calls.map(([message]) => message.text)).toEqual(['V3 is up.'])
+    // The card comes last, so a typed yes still confirms it.
+    expect(adhoc.mock.invocationCallOrder[0]).toBeGreaterThan(postMessage.mock.invocationCallOrder[0])
+  })
+  it('still shows the card when answering the rest fails', async () => {
+    adhoc.mockResolvedValue(true)
+    createMock.mockResolvedValueOnce(logs('4h on Rayfin', true)).mockRejectedValueOnce(new Error('overloaded'))
+    await say(slack().app, '4h on Rayfin. is V3 up?')
+    expect(adhoc).toHaveBeenCalledOnce()
+  })
+  it('reads hours that mention onboarding or a Frame.io link as hours', async () => {
+    adhoc.mockResolvedValue(true)
+    for (const message of ['2h onboarding Sam to Rayfin', '3h on https://f.io/abc123']) {
+      createMock.mockResolvedValueOnce(logs(message))
+      await say(slack().app, message)
+      expect(adhoc).toHaveBeenLastCalledWith(expect.objectContaining({ messageText: message }))
+    }
   })
   it('says so when the card could not be saved', async () => {
     adhoc.mockRejectedValue(new Error('db down'))

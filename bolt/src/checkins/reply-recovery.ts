@@ -159,7 +159,15 @@ export function makeReplyRecoveryDeps(app: App): ReplyRecoveryDeps {
       for (const message of [...(history.messages || []), ...threadMessages]) {
         if (message?.ts && Number(message.ts) > Number(afterTs)) byTs.set(message.ts, message)
       }
-      const waiting = messagesForRecovery([...byTs.values()], row, nextPromptTs)
+      const unread = messagesForRecovery([...byTs.values()], row, nextPromptTs)
+      if (!unread.length) return []
+      // Skip what Kit has already handled, including messages it answered as conversation.
+      const { data: claims, error: claimsError } = await sb.from('checkin_reply_claims')
+        .select('reply_ts').eq('staff_id', row.staff_id).eq('channel_id', channel)
+        .in('reply_ts', unread.map((message) => message.ts))
+      if (claimsError) throw new Error(`load handled replies: ${claimsError.message}`)
+      const handled = new Set((claims || []).map((claim) => claim.reply_ts))
+      const waiting = unread.filter((message) => !handled.has(message.ts))
       // Kit may still be reading a new message. Only pick up what it has missed.
       const newest = Math.max(0, ...waiting.filter((message) => message.user === row.slack_user_id).map((message) => Number(message.ts)))
       return newest > Date.now() / 1000 - LIVE_REPLY_SECONDS ? [] : waiting

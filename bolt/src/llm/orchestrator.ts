@@ -18,7 +18,7 @@ import { runSpecialist } from './specialist'
 import { KIT_SYSTEM_PROMPT } from './prompts/kit-system'
 import { containsSharedSurfaceSensitiveContent } from '../../../src/lib/privacy/shared-surface'
 import { ASK_FOR_UPLOAD_REQUEST, FRAMEIO_UPLOADS_TOOL, readUploadsRequest, type FrameioUploadsRequest } from '../delivery/frameio-toggle'
-import { ASK_FOR_HOURS, LOG_HOURS_TOOL, logHoursSchema } from '../checkins/log-hours-tool'
+import { ASK_FOR_HOURS, HOURS_NOT_SAVED, LOG_HOURS_TOOL, logHoursSchema } from '../checkins/log-hours-tool'
 import { currentDateLine } from './date-context'
 import { ANSWER_FROM_CONVERSATION_TOOL, answerFromConversation, DELIVERY_SPEC_INSTRUCTIONS, deliverySpecFollowup, isDeliverySpecQuestion, needsDeliverySpecFollowup } from './delivery-spec'
 import {
@@ -70,8 +70,11 @@ export interface OrchestratorRequest {
   openCommand?: (request: unknown) => Promise<string>
   /** Host-owned callback: checks permission, then reads or changes the project's upload setting. */
   frameioUploads?: (request: FrameioUploadsRequest) => Promise<string>
-  /** Host-owned callback, direct messages only: posts the card to confirm, or returns what to say instead. */
-  logHours?: (report: string) => Promise<string>
+  /**
+   * Host-owned callback, direct messages only: posts the card to confirm, or returns what to say instead.
+   * With afterReply, the host holds the card until Kit's answer is posted, so a typed "yes" still means the card.
+   */
+  logHours?: (report: string, afterReply: boolean) => Promise<string>
 }
 
 export interface OrchestratorResult {
@@ -145,7 +148,7 @@ export async function runOrchestrator(
     ...(deliverySpecInquiry ? [{ type: 'text' as const, text: DELIVERY_SPEC_INSTRUCTIONS }] : []),
   ]
   let searchedForDeliveryEvidence = false
-  let hoursCardPosted = false
+  let hoursCardQueued = false
   for (let turn = 0; turn < MAX_TURNS; turn++) {
     const response = await anthropic.messages.create({
       model: ORCHESTRATOR_MODEL,
@@ -200,26 +203,26 @@ export async function runOrchestrator(
         appendAssistantTurn(req.teamId, req.channel, req.userId, reply, false)
         return { reply, awaitingClarification: false }
       }
-      const hoursBlock = logHours && !hoursCardPosted && toolUseBlocks.find((block) => block.name === LOG_HOURS_TOOL.name)
+      const hoursBlock = logHours && !hoursCardQueued && toolUseBlocks.find((block) => block.name === LOG_HOURS_TOOL.name)
       if (logHours && hoursBlock) {
         const parsed = logHoursSchema.safeParse(hoursBlock.input)
         let reply = ASK_FOR_HOURS
         if (parsed.success) {
-          try { reply = await logHours(parsed.data.report) } catch (err) {
+          try { reply = await logHours(parsed.data.report, parsed.data.also_asked) } catch (err) {
             console.error('[orchestrator] hours card failed:', err)
-            reply = 'Those hours didn’t save. Please send them once more.'
+            reply = HOURS_NOT_SAVED
           }
         }
         if (reply || !parsed.data?.also_asked) {
           if (reply) appendAssistantTurn(req.teamId, req.channel, req.userId, reply, false)
           return { reply, awaitingClarification: false }
         }
-        hoursCardPosted = true
+        hoursCardQueued = true
       }
       for (const block of toolUseBlocks) {
         if (block.name === LOG_HOURS_TOOL.name) {
           toolResults.push(block === hoursBlock
-            ? { type: 'tool_result', tool_use_id: block.id, content: 'The card is posted and waiting for them to confirm. Nothing is logged yet. Don\'t mention it again. Answer the rest of their message.' }
+            ? { type: 'tool_result', tool_use_id: block.id, content: 'The card to confirm will appear right after your answer. Nothing is logged yet. Don\'t mention it. Answer the rest of their message.' }
             : { type: 'tool_result', tool_use_id: block.id, is_error: true, content: 'Not available now. Nothing was logged.' })
           continue
         }

@@ -29,7 +29,7 @@ import { resolveUserContext } from '../../../src/lib/inngest/access-control'
 import { messageHasFrameIoLink, handleFrameIoLink } from '../../../src/lib/frameio/slack-handler'
 import { handleAdhocHoursEntry } from '../checkins/adhoc'
 import { answersHoursCard } from '../checkins/hours-card'
-import { ASK_FOR_HOURS } from '../checkins/log-hours-tool'
+import { ASK_FOR_HOURS, HOURS_NOT_SAVED } from '../checkins/log-hours-tool'
 import { handleOnboardKeyword, isOnboardTrigger } from '../onboarding/keyword'
 import { getPendingOnboarding } from '../onboarding/state'
 import { isNoteTrigger } from '../notes/keyword'
@@ -46,7 +46,7 @@ import { conversationContextEnabled, couldBeForKit, isKit, isTypedMessage, loadC
 import { appendAssistantTurn, hasPendingClarification, hasPendingDeliverySpec } from '../llm/memory'
 import { confirmedChannelSpecs, specField } from './confirmed-specs'
 import { deliverySpecFollowup, isDeliverySpecQuestion } from '../llm/delivery-spec'
-import { hasCheckinReplyIntent, isExactCheckinReply } from '../checkins/reply-intent'
+import { hasCheckinReplyIntent, isExactCheckinReply, looksLikeHoursIntent } from '../checkins/reply-intent'
 import { setThinking, clearThinking } from '../llm/status'
 import { stashIntake } from '../../../src/lib/storyboard/stash'
 import { projectNameFromFilename } from '../../../src/lib/storyboard/parser'
@@ -560,7 +560,9 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
   // pending onboarding flow or notes/hour parsers from an earlier turn.
   if (!followup && !guidanceQuestion && !deliverySpecInquiry) {
     // ── Fast path 1: Frame.io link ──────────────────────────
-    if (messageHasFrameIoLink(messageText)) {
+    // Hours that mention a link or onboarding are still hours, so Kit reads those.
+    const mayReportHours = channelType === 'im' && looksLikeHoursIntent(messageText)
+    if (!mayReportHours && messageHasFrameIoLink(messageText)) {
       console.log('[Bolt] Frame.io link detected')
       await handleFrameIoLink({
         text: messageText,
@@ -582,7 +584,7 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
     // Reply threading: thread only inside a DM Assistant thread; channel
     // @mentions post in main channel flow.
     const hasPendingOnboard = !!getPendingOnboarding(channelId, userId)
-    if (isOnboardTrigger(messageText) || hasPendingOnboard) {
+    if (!mayReportHours && (isOnboardTrigger(messageText) || hasPendingOnboard)) {
       const handled = await handleOnboardKeyword({
         app,
         channelId,
@@ -637,6 +639,14 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
   if (!followup) await setThinking(app, channelId, replyThreadTs || threadTs, 'thinking…')
 
   let postingReply = false
+  let reportedHours = false
+  let hoursAfterReply: string | null = null
+  const showHoursCard = async (report: string) => {
+    const handled = openCheckin
+      ? await handleCheckinReply({ app, open: openCheckin, replyText: report, replyTs: messageTs, readByKit: true })
+      : await handleAdhocHoursEntry({ app, slackUserId: userId, channelId, messageText: report, messageTs })
+    return handled ? '' : ASK_FOR_HOURS
+  }
   try {
     // Build a context preamble Kit always sees:
     //  - Who's talking (Slack user ID, name, tier when known)
@@ -673,7 +683,6 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
     const conversation = followup || await loadConversationContext({
       app, channelId, messageTs, threadTs: replyThreadTs, kitId: await getBotUserId(app), timeZone: await lookupTimeZone(app, userId),
     })
-    let reportedHours = false
     const { reply, guidance, guidanceClarification } = await runOrchestrator({
       teamId,
       workspaceId,
@@ -689,12 +698,11 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
       isDirectMessage: channelType === 'im',
       frameioUploads: (request) => frameioUploads(request, { channelId, userId, workspaceId, caller: user }),
       openCommand: (request) => offerNaturalCommand({ app, userId, teamId, channelId, threadTs: replyThreadTs, messageTs }, request),
-      logHours: channelType !== 'im' ? undefined : async (report) => {
+      logHours: channelType !== 'im' ? undefined : async (report, afterReply) => {
         reportedHours = true
-        const handled = openCheckin
-          ? await handleCheckinReply({ app, open: openCheckin, replyText: report, replyTs: messageTs, readByKit: true })
-          : await handleAdhocHoursEntry({ app, slackUserId: userId, channelId, messageText: report, messageTs })
-        return handled ? '' : ASK_FOR_HOURS
+        if (!afterReply) return showHoursCard(report)
+        hoursAfterReply = report
+        return ''
       },
     })
     if (openCheckin && !reportedHours && hasCheckinReplyIntent(messageText, 0)) {
@@ -723,6 +731,14 @@ export async function handleConversationalMessage(args: HandlerArgs): Promise<vo
     }
     await postReply('Something went wrong on my end, so I don’t have an answer. Please ask me again in a minute.')
   } finally {
+    // Runs even if Kit's answer failed, so reported hours are never dropped.
+    if (hoursAfterReply) {
+      const problem = await showHoursCard(hoursAfterReply).catch((err) => {
+        console.error('[Bolt] hours card failed:', err?.message || err)
+        return HOURS_NOT_SAVED
+      })
+      if (problem) await postReply(problem)
+    }
     if (!followup) await clearThinking(app, channelId, replyThreadTs || threadTs)
   }
 }
